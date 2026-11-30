@@ -13,6 +13,8 @@ pub struct DevProcess {
     pub cwd: Option<String>,
     pub cmd_preview: String,
     pub runtime_secs: u64,
+    /// Unix epoch seconds at process start; identifies the process across PID reuse.
+    pub start_time: u64,
     pub is_zombie_candidate: bool,
 }
 
@@ -80,10 +82,8 @@ pub fn parse_netstat_ports(output: &str) -> HashMap<u32, Vec<u16>> {
         if !cols[3].eq_ignore_ascii_case("LISTENING") {
             continue;
         }
-        if let (Some(port), Ok(pid)) = (
-            extract_port_from_endpoint(cols[1]),
-            cols[4].parse::<u32>(),
-        ) {
+        if let (Some(port), Ok(pid)) = (extract_port_from_endpoint(cols[1]), cols[4].parse::<u32>())
+        {
             let entry = map.entry(pid).or_default();
             if !entry.contains(&port) {
                 entry.push(port);
@@ -149,7 +149,9 @@ fn cmd_has_token(cmd_lower: &str, keywords: &[&str]) -> bool {
         .filter(|tok| !tok.is_empty())
         .any(|tok| {
             let clean = tok.strip_suffix(".exe").unwrap_or(tok);
-            keywords.iter().any(|kw| clean == *kw || clean.starts_with(&format!("{kw}-")))
+            keywords
+                .iter()
+                .any(|kw| clean == *kw || clean.starts_with(&format!("{kw}-")))
         })
 }
 
@@ -158,7 +160,14 @@ pub fn classify_dev_process(name: &str, cmd_preview: &str) -> Option<&'static st
     let cmd_lower = cmd_preview.to_lowercase();
 
     // 1. AI runtimes (checked before Python so `python -m mlx_lm` classifies as "ai")
-    let ai_keywords = ["mlx", "mlx_lm", "mlx-serve", "ollama", "vllm", "llama-server"];
+    let ai_keywords = [
+        "mlx",
+        "mlx_lm",
+        "mlx-serve",
+        "ollama",
+        "vllm",
+        "llama-server",
+    ];
     if ai_keywords
         .iter()
         .any(|kw| exe == *kw || exe.starts_with(kw))
@@ -206,13 +215,17 @@ pub fn classify_dev_process(name: &str, cmd_preview: &str) -> Option<&'static st
 
     // 5. JavaScript / TypeScript runtimes & bundlers
     let node_exes = ["node", "vite", "next", "bun", "deno", "esbuild", "tsx"];
-    let node_cmd_keywords = ["vite", "next", "bun", "deno", "tsx", "ts-node", "webpack", "turbo"];
+    let node_cmd_keywords = [
+        "vite", "next", "bun", "deno", "tsx", "ts-node", "webpack", "turbo",
+    ];
     if node_exes.iter().any(|kw| exe == *kw) || cmd_has_token(&cmd_lower, &node_cmd_keywords) {
         return Some("node");
     }
 
     // 6. Python runtimes & servers
-    let py_exes = ["python", "python3", "uvicorn", "gunicorn", "pytest", "celery"];
+    let py_exes = [
+        "python", "python3", "uvicorn", "gunicorn", "pytest", "celery",
+    ];
     if py_exes
         .iter()
         .any(|kw| exe == *kw || exe.starts_with("python3."))
@@ -224,7 +237,12 @@ pub fn classify_dev_process(name: &str, cmd_preview: &str) -> Option<&'static st
     None
 }
 
-fn is_zombie_candidate(cpu_pct: f32, memory_bytes: u64, runtime_secs: u64, has_ports: bool) -> bool {
+fn is_zombie_candidate(
+    cpu_pct: f32,
+    memory_bytes: u64,
+    runtime_secs: u64,
+    has_ports: bool,
+) -> bool {
     const THIRTY_MINS: u64 = 1_800;
     const SIX_HOURS: u64 = 21_600;
     const MEM_150_MB: u64 = 150 * 1024 * 1024;
@@ -308,6 +326,7 @@ pub fn scan_dev_processes() -> DevProcessReport {
             cwd,
             cmd_preview,
             runtime_secs,
+            start_time: proc_info.start_time(),
             is_zombie_candidate: zombie,
         });
     }
@@ -336,7 +355,41 @@ pub fn scan_dev_processes() -> DevProcessReport {
     }
 }
 
-pub fn kill_dev_process(pid: u32, force: bool) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KillOutcome {
+    /// The requested signal was delivered.
+    Done,
+    /// Graceful close is not available on this platform (Windows); the process was killed.
+    KilledInsteadOfClosed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KillPlan {
+    Terminate,
+    Kill,
+    KillBecauseNoGracefulClose,
+}
+
+fn plan_kill(force: bool, term_supported: bool) -> KillPlan {
+    match (force, term_supported) {
+        (true, _) => KillPlan::Kill,
+        (false, true) => KillPlan::Terminate,
+        (false, false) => KillPlan::KillBecauseNoGracefulClose,
+    }
+}
+
+pub fn kill_dev_process(pid: u32, force: bool) -> Result<KillOutcome, String> {
+    kill_dev_process_checked(pid, force, None)
+}
+
+/// Kills a dev process; when `started_at` is given it must match the live process start time,
+/// otherwise the PID was reused and nothing is signalled (`process_changed`).
+pub fn kill_dev_process_checked(
+    pid: u32,
+    force: bool,
+    started_at: Option<u64>,
+) -> Result<KillOutcome, String> {
     if pid <= 1 || pid == std::process::id() {
         return Err("protected_pid".to_string());
     }
@@ -349,6 +402,12 @@ pub fn kill_dev_process(pid: u32, force: bool) -> Result<(), String> {
     let Some(process) = sys.process(target) else {
         return Err(format!("process_not_found:{pid}"));
     };
+
+    if let Some(expected) = started_at {
+        if process.start_time() != expected {
+            return Err("process_changed".to_string());
+        }
+    }
 
     let name = process.name().to_string_lossy().to_string();
     let cmd_joined = process
@@ -367,19 +426,24 @@ pub fn kill_dev_process(pid: u32, force: bool) -> Result<(), String> {
         return Err("not_a_dev_process".to_string());
     }
 
-    let killed = if force {
-        process
+    let term_supported = sysinfo::SUPPORTED_SIGNALS.contains(&Signal::Term);
+    let plan = plan_kill(force, term_supported);
+    let killed = match plan {
+        KillPlan::Kill | KillPlan::KillBecauseNoGracefulClose => process
             .kill_with(Signal::Kill)
-            .unwrap_or_else(|| process.kill())
-    } else {
-        match process.kill_with(Signal::Term) {
+            .unwrap_or_else(|| process.kill()),
+        KillPlan::Terminate => match process.kill_with(Signal::Term) {
             Some(ok) => ok,
             None => return Err(format!("sigterm_unsupported:{pid}")),
-        }
+        },
     };
 
     if killed {
-        Ok(())
+        Ok(if plan == KillPlan::KillBecauseNoGracefulClose {
+            KillOutcome::KilledInsteadOfClosed
+        } else {
+            KillOutcome::Done
+        })
     } else {
         Err(format!("kill_failed:{pid}"))
     }
@@ -403,6 +467,42 @@ mod tests {
             kill_dev_process(std::process::id(), true),
             Err("protected_pid".to_string())
         );
+    }
+
+    #[test]
+    fn graceful_close_falls_back_to_kill_when_the_platform_has_no_sigterm() {
+        assert_eq!(plan_kill(false, true), KillPlan::Terminate);
+        assert_eq!(
+            plan_kill(false, false),
+            KillPlan::KillBecauseNoGracefulClose
+        );
+        assert_eq!(plan_kill(true, true), KillPlan::Kill);
+        assert_eq!(plan_kill(true, false), KillPlan::Kill);
+    }
+
+    #[test]
+    fn kill_refuses_a_process_whose_start_time_changed_since_the_scan() {
+        // PIDs are reused: the process the user saw may be gone and another one may hold its PID.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let result = kill_dev_process_checked(pid, false, Some(1));
+        let still_running = child.try_wait().expect("poll child").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(result, Err("process_changed".to_string()));
+        assert!(
+            still_running,
+            "a process with another start time must not be signalled"
+        );
+    }
+
+    #[test]
+    fn scan_reports_a_start_time_for_every_process() {
+        let report = scan_dev_processes();
+        assert!(report.processes.iter().all(|p| p.start_time > 0));
     }
 
     #[test]
@@ -442,20 +542,53 @@ Active Connections
 
     #[test]
     fn category_classification_matches_dev_stacks() {
-        assert_eq!(classify_dev_process("node", "node /app/server.js"), Some("node"));
-        assert_eq!(classify_dev_process("node", "node ./node_modules/.bin/vite"), Some("node"));
+        assert_eq!(
+            classify_dev_process("node", "node /app/server.js"),
+            Some("node")
+        );
+        assert_eq!(
+            classify_dev_process("node", "node ./node_modules/.bin/vite"),
+            Some("node")
+        );
         assert_eq!(classify_dev_process("bun", "bun run dev"), Some("node"));
-        assert_eq!(classify_dev_process("deno", "deno task start"), Some("node"));
-        assert_eq!(classify_dev_process("python3", "python3 -m uvicorn main:app"), Some("python"));
-        assert_eq!(classify_dev_process("uvicorn", "uvicorn app:app --port 8000"), Some("python"));
+        assert_eq!(
+            classify_dev_process("deno", "deno task start"),
+            Some("node")
+        );
+        assert_eq!(
+            classify_dev_process("python3", "python3 -m uvicorn main:app"),
+            Some("python")
+        );
+        assert_eq!(
+            classify_dev_process("uvicorn", "uvicorn app:app --port 8000"),
+            Some("python")
+        );
         assert_eq!(classify_dev_process("cargo", "cargo test"), Some("rust"));
-        assert_eq!(classify_dev_process("rustc", "rustc --edition=2021"), Some("rust"));
-        assert_eq!(classify_dev_process("dockerd", "/usr/bin/dockerd"), Some("docker"));
-        assert_eq!(classify_dev_process("postgres", "postgres -D /var/lib/pg"), Some("db"));
-        assert_eq!(classify_dev_process("redis-server", "redis-server *:6379"), Some("db"));
+        assert_eq!(
+            classify_dev_process("rustc", "rustc --edition=2021"),
+            Some("rust")
+        );
+        assert_eq!(
+            classify_dev_process("dockerd", "/usr/bin/dockerd"),
+            Some("docker")
+        );
+        assert_eq!(
+            classify_dev_process("postgres", "postgres -D /var/lib/pg"),
+            Some("db")
+        );
+        assert_eq!(
+            classify_dev_process("redis-server", "redis-server *:6379"),
+            Some("db")
+        );
         assert_eq!(classify_dev_process("ollama", "ollama serve"), Some("ai"));
-        assert_eq!(classify_dev_process("python3", "python3 -m mlx_lm.server --port 11234"), Some("ai"));
-        assert_eq!(classify_dev_process("Finder", "/System/Library/CoreServices/Finder.app"), None);
+        assert_eq!(
+            classify_dev_process("python3", "python3 -m mlx_lm.server --port 11234"),
+            Some("ai")
+        );
+        assert_eq!(
+            classify_dev_process("Finder", "/System/Library/CoreServices/Finder.app"),
+            None
+        );
     }
 
     #[test]

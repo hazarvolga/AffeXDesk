@@ -223,6 +223,8 @@ export function ProcessesView({
     setBusyPid(proc.pid);
     try {
       await onKillProcess(proc.pid, false);
+    } catch {
+      // The parent already showed the error; keep the dialog/draft so nothing typed is lost.
     } finally {
       setBusyPid(null);
     }
@@ -235,6 +237,8 @@ export function ProcessesView({
     try {
       await onKillProcess(pid, true);
       setForceTarget(null);
+    } catch {
+      // The parent already showed the error; keep the dialog/draft so nothing typed is lost.
     } finally {
       setBusyPid(null);
     }
@@ -248,6 +252,8 @@ export function ProcessesView({
         await onKillProcess(proc.pid, false);
       }
       setGroupKillTarget(null);
+    } catch {
+      // The parent already showed the error; keep the dialog/draft so nothing typed is lost.
     } finally {
       setBusyGroupKey(null);
     }
@@ -577,22 +583,19 @@ export function ProcessesView({
         }
         details={
           groupKillTarget
-            ? groupKillTarget.processes
-                .slice(0, 5)
-                .map(
-                  (p) =>
-                    `PID ${p.pid} · ${p.name} (${formatMegabytes(
-                      p.memory_bytes,
-                    )})`,
-                )
+            ? groupKillTarget.processes.map(
+                (p) =>
+                  `PID ${p.pid} · ${p.name} (${formatMegabytes(
+                    p.memory_bytes,
+                  )})`,
+              )
             : undefined
         }
         confirmLabel="Kapat"
         cancelLabel="Vazgeç"
         tone="danger"
         busy={
-          groupKillTarget !== null &&
-          busyGroupKey === groupKillTarget.owner.key
+          groupKillTarget !== null && busyGroupKey === groupKillTarget.owner.key
         }
         onConfirm={handleConfirmGroupKill}
         onCancel={() => setGroupKillTarget(null)}

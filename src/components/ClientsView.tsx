@@ -1,3 +1,4 @@
+import { clampInt } from "../lib/numbers";
 import { useCallback, useMemo, useState } from "react";
 import {
   Briefcase,
@@ -866,11 +867,12 @@ export function ClientsView({
                 type="number"
                 min={0}
                 max={100}
+                step={1}
                 value={projectForm.progress_pct}
                 onChange={(e) =>
                   setProjectForm((f) => ({
                     ...f,
-                    progress_pct: Number(e.target.value) || 0,
+                    progress_pct: clampInt(e.target.value, 0, 100, 0),
                   }))
                 }
               />

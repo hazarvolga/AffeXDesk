@@ -2,7 +2,13 @@
 
 ## Supported Versions
 
-AffeXDesk is actively maintained on the `main` branch.
+| Version | Supported |
+| :--- | :---: |
+| `main` (development) | ✅ |
+| Latest tagged release | ✅ |
+| Older releases | ❌ |
+
+Release bundles are not yet code-signed.
 
 ## Reporting a Vulnerability
 
@@ -14,4 +20,14 @@ Instead, please report it privately via GitHub Security Advisories on the reposi
 - Minimal reproduction steps
 - Potential impact and any suggested remediation
 
-We will acknowledge reports promptly and coordinate a fix before public disclosure.
+## What to expect
+
+- Acknowledgement within **5 business days**.
+- A first assessment (confirmed, needs more detail, or not a vulnerability) within **14 days**.
+- A fix or a mitigation plan for confirmed issues, coordinated with you before public disclosure. Credit is given unless you prefer otherwise.
+
+## Scope
+
+In scope: path handling in cleanup and delete, process control, the Tauri command surface and per-window permissions, settings validation, token storage, outbound requests (uptime, AI, Sosyal Merkez, GitLab) and the `git` / helper-tool invocations.
+
+Out of scope: issues that need an attacker who already controls your user account, and unsigned-installer warnings (known).

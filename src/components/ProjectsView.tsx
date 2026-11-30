@@ -1,3 +1,4 @@
+import { uptimeFor } from "../lib/uptime";
 import { useMemo, useState } from "react";
 import {
   Check,
@@ -118,6 +119,8 @@ export function ProjectsView({
       const paths = cleanTarget.reclaimable_dirs.map((d) => d.path);
       await onCleanCaches(paths, cleanTarget.name);
       setCleanTarget(null);
+    } catch {
+      // The parent already showed the error; keep the dialog/draft so nothing typed is lost.
     } finally {
       setCleaning(false);
     }
@@ -129,6 +132,8 @@ export function ProjectsView({
     try {
       await onAssignClient(unassignTarget.project, null);
       setUnassignTarget(null);
+    } catch {
+      // The parent already showed the error; keep the dialog/draft so nothing typed is lost.
     } finally {
       setUnassigning(false);
     }
@@ -144,6 +149,8 @@ export function ProjectsView({
     try {
       await onSaveProjectUrl(projectPath, urlDraft.trim());
       setEditingUrlPath(null);
+    } catch {
+      // The parent already showed the error; keep the dialog/draft so nothing typed is lost.
     } finally {
       setSavingUrl(false);
     }
@@ -165,9 +172,7 @@ export function ProjectsView({
     const linkedClient = linkedProj
       ? clients.find((c) => c.id === linkedProj.client_id) ?? null
       : null;
-    const uptime = selectedProject.live_url
-      ? uptimeMap[selectedProject.live_url]
-      : undefined;
+    const uptime = uptimeFor(uptimeMap, selectedProject);
 
     return (
       <>
@@ -296,7 +301,7 @@ export function ProjectsView({
       ) : (
         <div className="projects-grid">
           {filtered.map((proj) => {
-            const uptime = uptimeMap[proj.path];
+            const uptime = uptimeFor(uptimeMap, proj);
             const isEditing = editingUrlPath === proj.path;
 
             return (

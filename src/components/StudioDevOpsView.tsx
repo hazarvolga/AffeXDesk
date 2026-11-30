@@ -28,11 +28,13 @@ import {
   type CreativeCacheItem,
   type DockerOverview,
   type EnvHygieneItem,
+  type FocusKillCandidate,
   type FocusModeResult,
   type LocalAiModel,
   type MediaProbeResult,
 } from "../lib/api";
 import { formatBytes, formatUptime } from "../lib/format";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 export interface StudioDevOpsViewProps {
   onOpenFinder: (path: string) => void;
@@ -166,6 +168,8 @@ export function StudioDevOpsView({
 
   // Focus Presets
   const [activatingMode, setActivatingMode] = useState<string | null>(null);
+  // Render mode closes processes: the user sees the exact list first and confirms it.
+  const [focusPreview, setFocusPreview] = useState<FocusKillCandidate[] | null>(null);
   const [focusResult, setFocusResult] = useState<FocusModeResult | null>(null);
 
   const loadMediaAndAi = useCallback(async () => {
@@ -232,10 +236,22 @@ export function StudioDevOpsView({
     }
   }
 
-  async function handleActivateFocus(mode: "render" | "webdev" | "publish") {
+  async function handleActivateFocus(
+    mode: "render" | "webdev" | "publish",
+    confirmedPids?: number[]
+  ) {
     setActivatingMode(mode);
     try {
-      const result = await api.activateFocusMode(mode);
+      if (mode === "render" && !confirmedPids) {
+        const candidates = await api.previewFocusModeRender();
+        if (candidates.length === 0) {
+          onNotify("info", "Render modu: kapatılacak boşta Node.js süreci bulunmadı.");
+        } else {
+          setFocusPreview(candidates);
+        }
+        return;
+      }
+      const result = await api.activateFocusMode(mode, confirmedPids);
       setFocusResult(result);
       onNotify("success", result.summary);
       if (mode === "render" && result.killed_pids.length > 0) {
@@ -1466,6 +1482,27 @@ export function StudioDevOpsView({
           )}
         </div>
       )}
+      <ConfirmDialog
+        open={focusPreview !== null}
+        title="Render Modu: bu süreçler kapatılacak"
+        description="Aşağıdaki boşta duran Node.js süreçleri kapatılacak. Kaydedilmemiş çalışması olan bir sunucu varsa vazgeçin."
+        details={(focusPreview ?? []).map(
+          (c) =>
+            `PID ${c.pid} · ${c.name} · ${formatBytes(c.memory_bytes)}${
+              c.ports.length > 0 ? ` · port ${c.ports.join(", ")}` : ""
+            }${c.cwd ? ` · ${c.cwd}` : ""}`
+        )}
+        confirmLabel={`${focusPreview?.length ?? 0} süreci kapat`}
+        cancelLabel="Vazgeç"
+        tone="danger"
+        busy={activatingMode === "render"}
+        onConfirm={() => {
+          const pids = (focusPreview ?? []).map((c) => c.pid);
+          setFocusPreview(null);
+          void handleActivateFocus("render", pids);
+        }}
+        onCancel={() => setFocusPreview(null)}
+      />
     </div>
   );
 }

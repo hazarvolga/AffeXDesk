@@ -6,9 +6,14 @@ pub mod db;
 pub mod devops;
 pub mod disk_analyzer;
 pub mod git_providers;
+pub mod gitcmd;
+pub mod gitignore;
 pub mod knowledge;
 pub mod opener;
+pub mod pathenv;
 pub mod processes;
+pub mod secrets;
+pub mod settings_policy;
 pub mod social_bridge;
 pub mod studio;
 pub mod telemetry;
@@ -22,6 +27,11 @@ use db::{default_db_path, Database};
 pub fn run() {
     let db = Database::open(default_db_path()).expect("failed to initialize AffeXDesk database");
 
+    let secrets = secrets::KeychainStore;
+    // Eski sürümler token'ları SQLite'a yazıyordu; anahtarlığa taşı. Başarısız olursa değer
+    // veritabanında kalır ve bir sonraki açılışta yeniden denenir.
+    let _ = secrets::migrate_legacy_tokens(&db, &secrets);
+
     let auto_open_hud = db
         .get_setting("floating_hud_enabled")
         .ok()
@@ -30,7 +40,24 @@ pub fn run() {
         .unwrap_or(false);
 
     tauri::Builder::default()
-        .manage(AppState { db })
+        .manage(AppState {
+            db,
+            secrets: Box::new(secrets),
+        })
+        .on_window_event(|window, event| {
+            use tauri::{Emitter, Manager};
+            // Closing the HUD by any route (its X, the OS) must update the saved flag and the UI.
+            if window.label() == commands::FLOATING_HUD_LABEL
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                let app = window.app_handle();
+                let _ = app
+                    .state::<AppState>()
+                    .db
+                    .set_setting("floating_hud_enabled", "false");
+                let _ = app.emit(commands::FLOATING_HUD_EVENT, false);
+            }
+        })
         .setup(move |app| {
             if auto_open_hud {
                 let _ = commands::open_or_close_floating_hud(app.handle(), true);
@@ -71,12 +98,14 @@ pub fn run() {
             commands::inspect_docker,
             commands::docker_container_action,
             commands::scan_env_hygiene,
+            commands::preview_focus_mode_render,
             commands::activate_focus_mode,
             commands::check_full_disk_access,
             commands::open_full_disk_access_settings,
             commands::get_cached_disk_breakdown,
             commands::scan_disk_breakdown,
             commands::move_path_to_trash,
+            commands::prepare_permanent_delete,
             commands::delete_path_permanently,
             commands::scan_disk_ai_models,
             commands::get_cached_cleaner_scan,

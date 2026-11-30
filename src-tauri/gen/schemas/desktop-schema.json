@@ -177,6 +177,750 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the activate_focus_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-activate-focus-mode",
+          "markdownDescription": "Enables the activate_focus_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the add_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-add-workspace",
+          "markdownDescription": "Enables the add_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ai_chat command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ai-chat",
+          "markdownDescription": "Enables the ai_chat command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the app_version command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-app-version",
+          "markdownDescription": "Enables the app_version command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the apply_project_rule_fix command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-apply-project-rule-fix",
+          "markdownDescription": "Enables the apply_project_rule_fix command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the audit_project_rules command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-audit-project-rules",
+          "markdownDescription": "Enables the audit_project_rules command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_ai_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-ai-status",
+          "markdownDescription": "Enables the check_ai_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_full_disk_access command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-full-disk-access",
+          "markdownDescription": "Enables the check_full_disk_access command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_git_providers command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-git-providers",
+          "markdownDescription": "Enables the check_git_providers command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_uptime command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-uptime",
+          "markdownDescription": "Enables the check_uptime command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the clean_project_caches command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-clean-project-caches",
+          "markdownDescription": "Enables the clean_project_caches command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the clone_repo command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-clone-repo",
+          "markdownDescription": "Enables the clone_repo command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the connect_remote_client command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-connect-remote-client",
+          "markdownDescription": "Enables the connect_remote_client command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the create_local_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-local-project",
+          "markdownDescription": "Enables the create_local_project command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_client command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-client",
+          "markdownDescription": "Enables the delete_client command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_client_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-client-project",
+          "markdownDescription": "Enables the delete_client_project command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_path_permanently command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-path-permanently",
+          "markdownDescription": "Enables the delete_path_permanently command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the docker_container_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-docker-container-action",
+          "markdownDescription": "Enables the docker_container_action command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the fetch_social_snapshot command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-fetch-social-snapshot",
+          "markdownDescription": "Enables the fetch_social_snapshot command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the focus_main_window command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-focus-main-window",
+          "markdownDescription": "Enables the focus_main_window command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_audio_playback_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-audio-playback-status",
+          "markdownDescription": "Enables the get_audio_playback_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_cached_cleaner_scan command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-cached-cleaner-scan",
+          "markdownDescription": "Enables the get_cached_cleaner_scan command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_cached_disk_breakdown command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-cached-disk-breakdown",
+          "markdownDescription": "Enables the get_cached_disk_breakdown command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_devops_rules_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-devops-rules-config",
+          "markdownDescription": "Enables the get_devops_rules_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_floating_hud_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-floating-hud-status",
+          "markdownDescription": "Enables the get_floating_hud_status command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-settings",
+          "markdownDescription": "Enables the get_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_system_metrics command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-system-metrics",
+          "markdownDescription": "Enables the get_system_metrics command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the inspect_docker command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-inspect-docker",
+          "markdownDescription": "Enables the inspect_docker command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the inspect_knowledge_hub command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-inspect-knowledge-hub",
+          "markdownDescription": "Enables the inspect_knowledge_hub command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the inspect_media_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-inspect-media-file",
+          "markdownDescription": "Enables the inspect_media_file command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the kill_dev_process command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-kill-dev-process",
+          "markdownDescription": "Enables the kill_dev_process command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_client_projects command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-client-projects",
+          "markdownDescription": "Enables the list_client_projects command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_clients command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-clients",
+          "markdownDescription": "Enables the list_clients command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_remote_repos command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-remote-repos",
+          "markdownDescription": "Enables the list_remote_repos command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_workspaces command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-workspaces",
+          "markdownDescription": "Enables the list_workspaces command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the move_path_to_trash command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-move-path-to-trash",
+          "markdownDescription": "Enables the move_path_to_trash command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_full_disk_access_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-full-disk-access-settings",
+          "markdownDescription": "Enables the open_full_disk_access_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_in_file_manager command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-in-file-manager",
+          "markdownDescription": "Enables the open_in_file_manager command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_in_ide command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-in-ide",
+          "markdownDescription": "Enables the open_in_ide command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-url",
+          "markdownDescription": "Enables the open_url command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pick_media_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pick-media-file",
+          "markdownDescription": "Enables the pick_media_file command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pick_workspace_dir command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pick-workspace-dir",
+          "markdownDescription": "Enables the pick_workspace_dir command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the prepare_permanent_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-prepare-permanent-delete",
+          "markdownDescription": "Enables the prepare_permanent_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the preview_focus_mode_render command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-preview-focus-mode-render",
+          "markdownDescription": "Enables the preview_focus_mode_render command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-workspace",
+          "markdownDescription": "Enables the remove_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the restart_docker_desktop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-restart-docker-desktop",
+          "markdownDescription": "Enables the restart_docker_desktop command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the run_system_cleaner command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-run-system-cleaner",
+          "markdownDescription": "Enables the run_system_cleaner command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_client command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-client",
+          "markdownDescription": "Enables the save_client command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_client_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-client-project",
+          "markdownDescription": "Enables the save_client_project command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_devops_rules_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-devops-rules-config",
+          "markdownDescription": "Enables the save_devops_rules_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_project_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-project-url",
+          "markdownDescription": "Enables the save_project_url command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-settings",
+          "markdownDescription": "Enables the save_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_creative_caches command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-creative-caches",
+          "markdownDescription": "Enables the scan_creative_caches command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_dev_processes command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-dev-processes",
+          "markdownDescription": "Enables the scan_dev_processes command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_disk_ai_models command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-disk-ai-models",
+          "markdownDescription": "Enables the scan_disk_ai_models command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_disk_breakdown command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-disk-breakdown",
+          "markdownDescription": "Enables the scan_disk_breakdown command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_env_hygiene command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-env-hygiene",
+          "markdownDescription": "Enables the scan_env_hygiene command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_local_ai_models command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-local-ai-models",
+          "markdownDescription": "Enables the scan_local_ai_models command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_system_cleaner command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-system-cleaner",
+          "markdownDescription": "Enables the scan_system_cleaner command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scan_workspaces command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-workspaces",
+          "markdownDescription": "Enables the scan_workspaces command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the search_knowledge_hub command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-search-knowledge-hub",
+          "markdownDescription": "Enables the search_knowledge_hub command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_floating_hud command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-floating-hud",
+          "markdownDescription": "Enables the set_floating_hud command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the activate_focus_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-activate-focus-mode",
+          "markdownDescription": "Denies the activate_focus_mode command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the add_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-add-workspace",
+          "markdownDescription": "Denies the add_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ai_chat command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ai-chat",
+          "markdownDescription": "Denies the ai_chat command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the app_version command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-app-version",
+          "markdownDescription": "Denies the app_version command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the apply_project_rule_fix command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-apply-project-rule-fix",
+          "markdownDescription": "Denies the apply_project_rule_fix command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the audit_project_rules command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-audit-project-rules",
+          "markdownDescription": "Denies the audit_project_rules command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_ai_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-ai-status",
+          "markdownDescription": "Denies the check_ai_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_full_disk_access command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-full-disk-access",
+          "markdownDescription": "Denies the check_full_disk_access command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_git_providers command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-git-providers",
+          "markdownDescription": "Denies the check_git_providers command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_uptime command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-uptime",
+          "markdownDescription": "Denies the check_uptime command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the clean_project_caches command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-clean-project-caches",
+          "markdownDescription": "Denies the clean_project_caches command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the clone_repo command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-clone-repo",
+          "markdownDescription": "Denies the clone_repo command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the connect_remote_client command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-connect-remote-client",
+          "markdownDescription": "Denies the connect_remote_client command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_local_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-local-project",
+          "markdownDescription": "Denies the create_local_project command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_client command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-client",
+          "markdownDescription": "Denies the delete_client command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_client_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-client-project",
+          "markdownDescription": "Denies the delete_client_project command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_path_permanently command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-path-permanently",
+          "markdownDescription": "Denies the delete_path_permanently command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the docker_container_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-docker-container-action",
+          "markdownDescription": "Denies the docker_container_action command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the fetch_social_snapshot command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-fetch-social-snapshot",
+          "markdownDescription": "Denies the fetch_social_snapshot command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the focus_main_window command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-focus-main-window",
+          "markdownDescription": "Denies the focus_main_window command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_audio_playback_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-audio-playback-status",
+          "markdownDescription": "Denies the get_audio_playback_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_cached_cleaner_scan command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-cached-cleaner-scan",
+          "markdownDescription": "Denies the get_cached_cleaner_scan command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_cached_disk_breakdown command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-cached-disk-breakdown",
+          "markdownDescription": "Denies the get_cached_disk_breakdown command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_devops_rules_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-devops-rules-config",
+          "markdownDescription": "Denies the get_devops_rules_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_floating_hud_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-floating-hud-status",
+          "markdownDescription": "Denies the get_floating_hud_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-settings",
+          "markdownDescription": "Denies the get_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_system_metrics command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-system-metrics",
+          "markdownDescription": "Denies the get_system_metrics command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the inspect_docker command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-inspect-docker",
+          "markdownDescription": "Denies the inspect_docker command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the inspect_knowledge_hub command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-inspect-knowledge-hub",
+          "markdownDescription": "Denies the inspect_knowledge_hub command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the inspect_media_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-inspect-media-file",
+          "markdownDescription": "Denies the inspect_media_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the kill_dev_process command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-kill-dev-process",
+          "markdownDescription": "Denies the kill_dev_process command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_client_projects command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-client-projects",
+          "markdownDescription": "Denies the list_client_projects command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_clients command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-clients",
+          "markdownDescription": "Denies the list_clients command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_remote_repos command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-remote-repos",
+          "markdownDescription": "Denies the list_remote_repos command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_workspaces command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-workspaces",
+          "markdownDescription": "Denies the list_workspaces command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the move_path_to_trash command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-move-path-to-trash",
+          "markdownDescription": "Denies the move_path_to_trash command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_full_disk_access_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-full-disk-access-settings",
+          "markdownDescription": "Denies the open_full_disk_access_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_in_file_manager command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-in-file-manager",
+          "markdownDescription": "Denies the open_in_file_manager command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_in_ide command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-in-ide",
+          "markdownDescription": "Denies the open_in_ide command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-url",
+          "markdownDescription": "Denies the open_url command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pick_media_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pick-media-file",
+          "markdownDescription": "Denies the pick_media_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pick_workspace_dir command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pick-workspace-dir",
+          "markdownDescription": "Denies the pick_workspace_dir command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the prepare_permanent_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-prepare-permanent-delete",
+          "markdownDescription": "Denies the prepare_permanent_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the preview_focus_mode_render command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-preview-focus-mode-render",
+          "markdownDescription": "Denies the preview_focus_mode_render command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-workspace",
+          "markdownDescription": "Denies the remove_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the restart_docker_desktop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-restart-docker-desktop",
+          "markdownDescription": "Denies the restart_docker_desktop command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the run_system_cleaner command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-run-system-cleaner",
+          "markdownDescription": "Denies the run_system_cleaner command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_client command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-client",
+          "markdownDescription": "Denies the save_client command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_client_project command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-client-project",
+          "markdownDescription": "Denies the save_client_project command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_devops_rules_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-devops-rules-config",
+          "markdownDescription": "Denies the save_devops_rules_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_project_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-project-url",
+          "markdownDescription": "Denies the save_project_url command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-settings",
+          "markdownDescription": "Denies the save_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_creative_caches command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-creative-caches",
+          "markdownDescription": "Denies the scan_creative_caches command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_dev_processes command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-dev-processes",
+          "markdownDescription": "Denies the scan_dev_processes command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_disk_ai_models command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-disk-ai-models",
+          "markdownDescription": "Denies the scan_disk_ai_models command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_disk_breakdown command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-disk-breakdown",
+          "markdownDescription": "Denies the scan_disk_breakdown command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_env_hygiene command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-env-hygiene",
+          "markdownDescription": "Denies the scan_env_hygiene command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_local_ai_models command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-local-ai-models",
+          "markdownDescription": "Denies the scan_local_ai_models command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_system_cleaner command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-system-cleaner",
+          "markdownDescription": "Denies the scan_system_cleaner command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_workspaces command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-workspaces",
+          "markdownDescription": "Denies the scan_workspaces command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the search_knowledge_hub command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-search-knowledge-hub",
+          "markdownDescription": "Denies the search_knowledge_hub command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_floating_hud command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-floating-hud",
+          "markdownDescription": "Denies the set_floating_hud command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

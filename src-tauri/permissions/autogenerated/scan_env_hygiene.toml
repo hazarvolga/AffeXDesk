@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-env-hygiene"
+description = "Enables the scan_env_hygiene command without any pre-configured scope."
+commands.allow = ["scan_env_hygiene"]
+
+[[permission]]
+identifier = "deny-scan-env-hygiene"
+description = "Denies the scan_env_hygiene command without any pre-configured scope."
+commands.deny = ["scan_env_hygiene"]

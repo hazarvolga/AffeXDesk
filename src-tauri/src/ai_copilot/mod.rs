@@ -111,8 +111,17 @@ pub async fn check_ai_status(settings: &HashMap<String, String>) -> AiStatus {
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
 
+    let allow_remote = settings
+        .get("ai_allow_remote")
+        .map(|v| v.trim() == "true")
+        .unwrap_or(false);
+    let custom_base = custom_base.filter(|raw| {
+        crate::settings_policy::is_allowed_ai_endpoint(&normalize_base_url(raw), allow_remote)
+    });
+
     let client = match Client::builder()
         .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
@@ -213,9 +222,7 @@ fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
 }
 
 fn normalize_tr(text: &str) -> String {
-    text.replace('İ', "i")
-        .replace('I', "ı")
-        .to_lowercase()
+    text.replace('İ', "i").replace('I', "ı").to_lowercase()
 }
 
 fn contains_any(text: &str, keywords: &[&str]) -> bool {
@@ -238,7 +245,9 @@ fn make_scan_processes_action() -> CopilotAction {
         id: "action-scan-processes".to_string(),
         kind: "scan_processes".to_string(),
         label: "Geliştirme Süreçlerini Tara".to_string(),
-        description: "Aktif ve zombi geliştirici süreçlerini (Node, Python, Rust, Docker vb.) yeniden tarar.".to_string(),
+        description:
+            "Aktif ve zombi geliştirici süreçlerini (Node, Python, Rust, Docker vb.) yeniden tarar."
+                .to_string(),
         requires_confirmation: false,
         payload: json!({}),
     }
@@ -249,7 +258,9 @@ fn make_scan_workspaces_action() -> CopilotAction {
         id: "action-scan-workspaces".to_string(),
         kind: "scan_workspaces".to_string(),
         label: "Çalışma Alanlarını Tara".to_string(),
-        description: "Kayıtlı çalışma alanlarındaki Git durumunu ve önbellek boyutlarını günceller.".to_string(),
+        description:
+            "Kayıtlı çalışma alanlarındaki Git durumunu ve önbellek boyutlarını günceller."
+                .to_string(),
         requires_confirmation: false,
         payload: json!({}),
     }
@@ -259,7 +270,10 @@ fn infer_actions_for_query(query: &str) -> Vec<CopilotAction> {
     let q = normalize_tr(query);
     let mut actions = Vec::new();
 
-    if contains_any(&q, &["zombi", "zombie", "süreç", "surec", "process", "port"]) {
+    if contains_any(
+        &q,
+        &["zombi", "zombie", "süreç", "surec", "process", "port"],
+    ) {
         actions.push(make_scan_processes_action());
         actions.push(make_navigate_action(
             "nav-processes",
@@ -309,7 +323,10 @@ fn infer_actions_for_query(query: &str) -> Vec<CopilotAction> {
         ));
     }
 
-    if contains_any(&q, &["sosyal", "social", "medya", "içerik", "icerik", "takvim"]) {
+    if contains_any(
+        &q,
+        &["sosyal", "social", "medya", "içerik", "icerik", "takvim"],
+    ) {
         actions.push(make_navigate_action(
             "nav-social",
             "social",
@@ -318,7 +335,18 @@ fn infer_actions_for_query(query: &str) -> Vec<CopilotAction> {
         ));
     }
 
-    if contains_any(&q, &["bilgi", "knowledge", "scrapling", "dataset", "veri", "doküman", "dokuman"]) {
+    if contains_any(
+        &q,
+        &[
+            "bilgi",
+            "knowledge",
+            "scrapling",
+            "dataset",
+            "veri",
+            "doküman",
+            "dokuman",
+        ],
+    ) {
         actions.push(make_navigate_action(
             "nav-knowledge",
             "knowledge",
@@ -334,11 +362,25 @@ pub fn build_offline_fallback_reply(query: &str, live_summary: &str) -> CopilotR
     let q = normalize_tr(query);
     let mut actions = infer_actions_for_query(query);
 
-    let message = if contains_any(&q, &["zombi", "zombie", "süreç", "surec", "process", "port"]) {
+    let message = if contains_any(
+        &q,
+        &["zombi", "zombie", "süreç", "surec", "process", "port"],
+    ) {
         "Yerel AI sunucusu şu an çevrimdışı; yerel komut çözücü devrede. Zombi veya açık kalmış geliştirici süreçlerini tespit etmek için süreç taramasını çalıştırabilir ve Süreç Monitörü sekmesine geçebilirsiniz.".to_string()
     } else if contains_any(&q, &["ram", "bellek", "memory", "cpu"]) {
         "Yerel AI sunucusu çevrimdışı; yerel komut çözücü devrede. RAM ve CPU tüketimini düşürmek için geliştirici süreçlerini tarayıp yüksek kaynak kullanan işlemleri gözden geçirebilirsiniz.".to_string()
-    } else if contains_any(&q, &["disk", "cache", "önbellek", "onbellek", "temizle", "node_modules", "target"]) {
+    } else if contains_any(
+        &q,
+        &[
+            "disk",
+            "cache",
+            "önbellek",
+            "onbellek",
+            "temizle",
+            "node_modules",
+            "target",
+        ],
+    ) {
         "Yerel AI sunucusu çevrimdışı; yerel komut çözücü devrede. Disk alanı açmak için çalışma alanlarını yeniden tarayıp `node_modules`, `target` veya `.next` önbelleklerini Projeler sekmesinden güvenli biçimde temizleyebilirsiniz.".to_string()
     } else if contains_any(&q, &["git", "branch", "commit", "değişiklik", "degisiklik"]) {
         "Yerel AI sunucusu çevrimdışı; yerel komut çözücü devrede. Tüm projelerdeki Git dallarını ve commit edilmemiş değişiklikleri güncellemek için çalışma alanlarını tarayabilirsiniz.".to_string()
@@ -397,6 +439,7 @@ pub async fn ai_chat(
 
     let client = match Client::builder()
         .timeout(Duration::from_secs(CHAT_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,

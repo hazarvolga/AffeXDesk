@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-inspect-knowledge-hub"
+description = "Enables the inspect_knowledge_hub command without any pre-configured scope."
+commands.allow = ["inspect_knowledge_hub"]
+
+[[permission]]
+identifier = "deny-inspect-knowledge-hub"
+description = "Denies the inspect_knowledge_hub command without any pre-configured scope."
+commands.deny = ["inspect_knowledge_hub"]

@@ -105,14 +105,7 @@ pub fn parse_docker_ps_json_lines(stdout: &str) -> Vec<DockerContainer> {
     containers
 }
 
-fn extended_path_env() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{current}")
-    } else {
-        current
-    }
-}
+use crate::pathenv::extended_path_env;
 
 pub fn inspect_docker() -> DockerOverview {
     let ps_output = match Command::new("docker")
@@ -132,7 +125,9 @@ pub fn inspect_docker() -> DockerOverview {
     };
 
     if !ps_output.status.success() {
-        let stderr = String::from_utf8_lossy(&ps_output.stderr).trim().to_string();
+        let stderr = String::from_utf8_lossy(&ps_output.stderr)
+            .trim()
+            .to_string();
         return DockerOverview {
             available: false,
             containers: Vec::new(),
@@ -201,10 +196,15 @@ pub fn docker_container_action(id: &str, action: &str) -> Result<String, String>
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("docker {normalized_action} başarısız: {}", stderr.trim()));
+        return Err(format!(
+            "docker {normalized_action} başarısız: {}",
+            stderr.trim()
+        ));
     }
 
-    Ok(format!("Konteyner {safe_id}: {normalized_action} tamamlandı."))
+    Ok(format!(
+        "Konteyner {safe_id}: {normalized_action} tamamlandı."
+    ))
 }
 
 pub fn docker_prune_unused() -> Result<String, String> {
@@ -253,26 +253,9 @@ fn extract_env_key_names(content: &str) -> Vec<String> {
 }
 
 fn is_env_gitignored(project_dir: &Path) -> bool {
-    let gitignore_path = project_dir.join(".gitignore");
-    let content = match fs::read_to_string(&gitignore_path) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
-            continue;
-        }
-        let cleaned = line.trim_start_matches('/').trim_end_matches('/');
-        if matches!(
-            cleaned,
-            ".env" | ".env*" | ".env.*" | "*.env" | ".env.local" | "**/.env"
-        ) {
-            return true;
-        }
-    }
-    false
+    fs::read_to_string(project_dir.join(".gitignore"))
+        .map(|content| crate::gitignore::gitignore_covers_env(&content))
+        .unwrap_or(false)
 }
 
 pub fn scan_env_hygiene(projects: &[(String, String)]) -> Vec<EnvHygieneItem> {
@@ -313,25 +296,79 @@ pub fn scan_env_hygiene(projects: &[(String, String)]) -> Vec<EnvHygieneItem> {
         b.exposed_risk
             .cmp(&a.exposed_risk)
             .then_with(|| b.has_env.cmp(&a.has_env))
-            .then_with(|| a.project_name.to_lowercase().cmp(&b.project_name.to_lowercase()))
+            .then_with(|| {
+                a.project_name
+                    .to_lowercase()
+                    .cmp(&b.project_name.to_lowercase())
+            })
     });
 
     items
 }
 
-pub fn activate_focus_mode(mode: &str) -> Result<FocusModeResult, String> {
+/// A process the render mode would close, shown to the user before anything is killed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusKillCandidate {
+    pub pid: u32,
+    pub name: String,
+    pub memory_bytes: u64,
+    pub ports: Vec<u16>,
+    pub cwd: Option<String>,
+    pub cmd_preview: String,
+}
+
+/// Read-only: which idle Node.js processes the render mode would close.
+pub fn preview_focus_mode_render() -> Vec<FocusKillCandidate> {
+    processes::scan_dev_processes()
+        .processes
+        .into_iter()
+        .filter(|p| p.is_zombie_candidate && p.category == "node")
+        .map(|p| FocusKillCandidate {
+            pid: p.pid,
+            name: p.name,
+            memory_bytes: p.memory_bytes,
+            ports: p.ports,
+            cwd: p.cwd,
+            cmd_preview: p.cmd_preview,
+        })
+        .collect()
+}
+
+/// `confirmed_pids` is what the user approved after `preview_focus_mode_render`. Render mode only
+/// closes processes that are still candidates AND were approved; other modes ignore it.
+pub fn activate_focus_mode(mode: &str, confirmed_pids: &[u32]) -> Result<FocusModeResult, String> {
     let normalized = mode.trim().to_ascii_lowercase();
     match normalized.as_str() {
         "render" => {
+            if confirmed_pids.is_empty() {
+                return Err("confirmation_required".to_string());
+            }
             let report = processes::scan_dev_processes();
             let mut freed_memory_bytes: u64 = 0;
             let mut killed_pids: Vec<u32> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
 
+            let offered: Vec<u32> = report
+                .processes
+                .iter()
+                .filter(|p| p.is_zombie_candidate && p.category == "node")
+                .map(|p| p.pid)
+                .collect();
+            for pid in confirmed_pids {
+                if !offered.contains(pid) {
+                    notes.push(format!(
+                        "PID {pid} onaylandı ama artık önizlemede yok (süreç değişti ya da kapandı); dokunulmadı."
+                    ));
+                }
+            }
+
             for proc_item in report.processes {
-                if proc_item.is_zombie_candidate && proc_item.category == "node" {
+                if proc_item.is_zombie_candidate
+                    && proc_item.category == "node"
+                    && confirmed_pids.contains(&proc_item.pid)
+                {
                     match processes::kill_dev_process(proc_item.pid, false) {
-                        Ok(()) => {
+                        Ok(_) => {
                             freed_memory_bytes =
                                 freed_memory_bytes.saturating_add(proc_item.memory_bytes);
                             killed_pids.push(proc_item.pid);
@@ -353,7 +390,10 @@ pub fn activate_focus_mode(mode: &str) -> Result<FocusModeResult, String> {
                     freed_mb
                 )
             };
-            notes.push("Video/3B render öncesinde gereksiz arka plan dev sunucuları kontrol edildi.".to_string());
+            notes.push(
+                "Video/3B render öncesinde gereksiz arka plan dev sunucuları kontrol edildi."
+                    .to_string(),
+            );
 
             Ok(FocusModeResult {
                 mode: "render".to_string(),
@@ -367,12 +407,16 @@ pub fn activate_focus_mode(mode: &str) -> Result<FocusModeResult, String> {
             let report = processes::scan_dev_processes();
             let notes = vec![
                 format!("Aktif geliştirici süreci: {}", report.processes.len()),
-                format!("Dinlenen yerel port sayısı: {}", report.listening_ports_count),
+                format!(
+                    "Dinlenen yerel port sayısı: {}",
+                    report.listening_ports_count
+                ),
                 format!("Zombi adayı süreç: {}", report.zombie_count),
             ];
             Ok(FocusModeResult {
                 mode: "webdev".to_string(),
-                summary: "Web Geliştirme modu hazır: Yerel dev sunucuları ve portlar doğrulandı.".to_string(),
+                summary: "Web Geliştirme modu hazır: Yerel dev sunucuları ve portlar doğrulandı."
+                    .to_string(),
                 freed_memory_bytes: 0,
                 killed_pids: Vec::new(),
                 notes,
@@ -449,21 +493,27 @@ mod tests {
         fs::write(safe_dir.join(".gitignore"), "node_modules/\n.env\n").unwrap();
 
         let items = scan_env_hygiene(&[
-            ("exposed-app".to_string(), exposed_dir.to_string_lossy().to_string()),
-            ("safe-app".to_string(), safe_dir.to_string_lossy().to_string()),
+            (
+                "exposed-app".to_string(),
+                exposed_dir.to_string_lossy().to_string(),
+            ),
+            (
+                "safe-app".to_string(),
+                safe_dir.to_string_lossy().to_string(),
+            ),
         ]);
 
         assert_eq!(items.len(), 2);
-        let exposed = items.iter().find(|i| i.project_name == "exposed-app").unwrap();
+        let exposed = items
+            .iter()
+            .find(|i| i.project_name == "exposed-app")
+            .unwrap();
         assert!(exposed.has_env);
         assert!(!exposed.gitignored);
         assert!(exposed.exposed_risk);
         assert_eq!(exposed.key_count, 2);
         assert_eq!(exposed.key_names, vec!["API_KEY", "DB_URL"]);
-        assert!(!exposed
-            .key_names
-            .iter()
-            .any(|k| k.contains("super_secret")));
+        assert!(!exposed.key_names.iter().any(|k| k.contains("super_secret")));
 
         let safe = items.iter().find(|i| i.project_name == "safe-app").unwrap();
         assert!(safe.has_env);
@@ -477,14 +527,50 @@ mod tests {
 
     #[test]
     fn activate_focus_mode_handles_valid_and_invalid_modes() {
-        assert!(activate_focus_mode("invalid-mode").is_err());
+        assert!(activate_focus_mode("invalid-mode", &[]).is_err());
 
-        let webdev = activate_focus_mode("webdev").unwrap();
+        let webdev = activate_focus_mode("webdev", &[]).unwrap();
         assert_eq!(webdev.mode, "webdev");
         assert!(!webdev.summary.is_empty());
 
-        let publish = activate_focus_mode("publish").unwrap();
+        let publish = activate_focus_mode("publish", &[]).unwrap();
         assert_eq!(publish.mode, "publish");
         assert!(!publish.summary.is_empty());
+    }
+
+    #[test]
+    fn render_mode_kills_nothing_without_the_pids_the_user_confirmed() {
+        // Without a confirmed list the mode must refuse instead of scanning and killing.
+        assert_eq!(
+            activate_focus_mode("render", &[]).map(|r| r.killed_pids),
+            Err("confirmation_required".to_string())
+        );
+        // A PID that was not offered by the preview is never killed, even if confirmed.
+        let result = activate_focus_mode("render", &[u32::MAX - 7]).unwrap();
+        assert!(result.killed_pids.is_empty());
+        assert!(result.notes.iter().any(|n| n.contains("önizlemede yok")));
+    }
+
+    #[test]
+    fn render_preview_lists_only_candidates_and_never_kills() {
+        let before = processes::scan_dev_processes().processes.len();
+        let preview = preview_focus_mode_render();
+        let after = processes::scan_dev_processes().processes.len();
+        assert!(
+            after + 1 >= before,
+            "the preview must not terminate processes"
+        );
+        assert!(preview.iter().all(|c| c.pid > 1));
+    }
+
+    #[test]
+    fn env_local_rule_does_not_make_env_count_as_ignored() {
+        let dir = std::env::temp_dir().join(format!("affexdesk_envscan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".env"), "TOKEN=x\n").unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n.env.local\n").unwrap();
+        assert!(!is_env_gitignored(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

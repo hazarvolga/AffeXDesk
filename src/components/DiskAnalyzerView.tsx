@@ -1,3 +1,4 @@
+import { isMacOS } from "../lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -263,6 +264,10 @@ export function DiskAnalyzerView({
   const [permDeleteTarget, setPermDeleteTarget] =
     useState<DeleteTargetInfo | null>(null);
   const [permDeleteStep, setPermDeleteStep] = useState<1 | 2>(1);
+  // Issued by Rust after step 1; the delete only works with the ticket for this exact path.
+  const [permDeleteToken, setPermDeleteToken] = useState<string | null>(null);
+  // Step 2 stays inert for a moment so a double click on step 1 cannot confirm both steps.
+  const [permDeleteArmed, setPermDeleteArmed] = useState(false);
   const [permDeleting, setPermDeleting] = useState(false);
   const [aiModels, setAiModels] = useState<DiskAiModel[]>(
     () => cachedDiskAiModels ?? []
@@ -450,17 +455,54 @@ export function DiskAnalyzerView({
   const openPermanentDelete = useCallback((target: DeleteTargetInfo) => {
     setPermDeleteTarget(target);
     setPermDeleteStep(1);
+    setPermDeleteToken(null);
+    setPermDeleteArmed(false);
   }, []);
+
+  useEffect(() => {
+    if (permDeleteStep !== 2) {
+      setPermDeleteArmed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setPermDeleteArmed(true), 900);
+    return () => window.clearTimeout(timer);
+  }, [permDeleteStep]);
 
   const handleConfirmPermanentDelete = useCallback(async () => {
     if (!permDeleteTarget) return;
     if (permDeleteStep === 1) {
-      setPermDeleteStep(2);
+      setPermDeleting(true);
+      try {
+        const ticket = await api.preparePermanentDelete(permDeleteTarget.path);
+        setPermDeleteToken(ticket.token);
+        setPermDeleteTarget((prev) =>
+          prev ? { ...prev, size_bytes: ticket.size_bytes || prev.size_bytes } : prev
+        );
+        setPermDeleteStep(2);
+      } catch (err) {
+        const raw = String(err);
+        onNotify(
+          "error",
+          raw.includes("git_repository_root")
+            ? `Git deposu kökü silinemez (geçmişi yalnızca orada durur): ${permDeleteTarget.name}`
+            : raw.includes("protected_path")
+              ? `Korunan sistem, .git veya kullanıcı kök klasörü kalıcı silinemez: ${permDeleteTarget.name}`
+              : `Kalıcı silme başlatılamadı: ${raw}`
+        );
+        setPermDeleteTarget(null);
+        setPermDeleteStep(1);
+      } finally {
+        setPermDeleting(false);
+      }
       return;
     }
+    if (!permDeleteToken || !permDeleteArmed) return;
     setPermDeleting(true);
     try {
-      const freed = await api.deletePathPermanently(permDeleteTarget.path);
+      const freed = await api.deletePathPermanently(
+        permDeleteTarget.path,
+        permDeleteToken
+      );
       onNotify(
         "success",
         `${permDeleteTarget.name} kalıcı olarak silindi (${formatBytes(
@@ -469,6 +511,7 @@ export function DiskAnalyzerView({
       );
       setPermDeleteTarget(null);
       setPermDeleteStep(1);
+      setPermDeleteToken(null);
       clearDiskAnalyzerCache();
       clearSmartCleanerUiCache();
       await Promise.all([
@@ -488,17 +531,23 @@ export function DiskAnalyzerView({
           "error",
           `Sembolik bağlantı (symlink) güvenlik nedeniyle silinemedi: ${permDeleteTarget.name}`
         );
+      } else if (raw.includes("confirmation_required")) {
+        onNotify("error", "Onay süresi doldu veya geçersiz; silme yeniden başlatılmalı.");
       } else {
         onNotify("error", `Kalıcı silme başarısız: ${raw}`);
       }
       setPermDeleteTarget(null);
       setPermDeleteStep(1);
+      setPermDeleteToken(null);
     } finally {
       setPermDeleting(false);
     }
   }, [
     permDeleteTarget,
     permDeleteStep,
+    permDeleteToken,
+    permDeleteArmed,
+    onNotify,
     currentDir,
     loadDirectory,
     loadAiModels,
@@ -631,8 +680,14 @@ export function DiskAnalyzerView({
               type="button"
               className={`btn ${fullDiskMode ? "btn--primary" : "btn--ghost"}`}
               onClick={handleToggleFullDiskMode}
-              disabled={loading}
-              title="Movies, Downloads, Documents, Desktop, .Trash & /Applications"
+              disabled={loading || !isMacOS}
+              title={
+                isMacOS
+                  ? "Movies, Downloads, Documents, Desktop, .Trash & /Applications"
+                  : lang === "en"
+                    ? "macOS only: this mode relies on macOS Full Disk Access"
+                    : "Yalnızca macOS: bu mod macOS Tam Disk Erişimi'ne dayanır"
+              }
             >
               {fullDiskMode ? <ShieldCheck size={14} /> : <Lock size={14} />}
               <span>
@@ -1540,11 +1595,13 @@ export function DiskAnalyzerView({
         cancelLabel="Vazgeç"
         tone="danger"
         busy={permDeleting}
+        confirmDisabled={permDeleteStep === 2 && !permDeleteArmed}
         onConfirm={() => void handleConfirmPermanentDelete()}
         onCancel={() => {
           if (!permDeleting) {
             setPermDeleteTarget(null);
             setPermDeleteStep(1);
+            setPermDeleteToken(null);
           }
         }}
       />

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-workspaces"
+description = "Enables the scan_workspaces command without any pre-configured scope."
+commands.allow = ["scan_workspaces"]
+
+[[permission]]
+identifier = "deny-scan-workspaces"
+description = "Denies the scan_workspaces command without any pre-configured scope."
+commands.deny = ["scan_workspaces"]

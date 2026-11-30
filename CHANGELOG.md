@@ -2,6 +2,43 @@
 
 All notable changes to **AffeXDesk** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Settings validation:** `save_settings` accepts only known keys and validates every value (IDE allowlist, loopback-only Sosyal Merkez and AI endpoints, `https` GitLab, token length and character rules). A single invalid value rejects the whole save.
+- **OS keychain token storage:** GitHub and GitLab tokens are stored in the macOS Keychain, Windows Credential Manager or Linux Secret Service. Tokens found in SQLite are migrated on first launch.
+- **Per-window permissions:** an app command manifest and separate `main` and `hud` capabilities. The floating HUD can call three commands only. `tests/capabilities.rs` keeps the manifest, the handler list and the capabilities in sync.
+- **Focus Mode preview:** Render Mode lists the processes it would close and kills only the PIDs the user confirmed.
+- **Single-use delete tickets:** permanent delete asks the backend for a ticket bound to the exact path, then needs a second confirmation that unlocks after a short delay.
+- **Opt-in modules:** `module_equalizer`, `module_arcade` and `ai_allow_remote` settings. Edge Equalizer and Arcade are off by default.
+- **Platform markers:** features that only work on macOS are marked in the UI; Windows reports that graceful close is unavailable instead of failing.
+- **Packaging:** `icon.ico`, `icon.icns`, macOS `Info.plist` usage descriptions (microphone, Apple Events) and a draft, unsigned release workflow.
+- **Docs:** platform support table, network call list, optional modules, Knowledge Hub data contract, and this changelog section.
+
+### Changed
+- Project cache cleanup is limited to real projects inside registered workspaces.
+- Protected-path checks cover Linux and Windows roots and compare case-insensitively; Git repository roots cannot be deleted.
+- Process close re-verifies the process start time, so a reused PID is never signalled. The group-close dialog lists every PID.
+- Uptime checks refuse localhost and private-network targets, including through redirects. Results are matched by project path and hidden once the URL changes.
+- Cleaner commands drain stdout and stderr while running (no deadlock on large output). A failed size measurement is reported as "unknown", not "0 B". pnpm measures only its store.
+- Docker volumes cannot be pruned after stopped containers were pruned, even in a later run.
+- SQLite: files are created `0600` (including `-wal` and `-shm`), a database from a newer version is refused, and backups use `VACUUM INTO` so WAL content is included.
+- Repository inspection runs `git` with fsmonitor and hooks disabled. `.env.local` or `.env.*` no longer count as ignoring `.env`; both scanners share one rule.
+- HTTP clients no longer follow redirects. CSP drops remote images and sets `base-uri`, `form-action` and `object-src` to `'none'`.
+- Polling skips a request while one is in flight, pauses while the window is hidden, and applies only the newest result. Toasts are a queue. Failed saves keep what the user typed. Test-connection buttons no longer persist unsaved settings.
+- CI: complete Linux packages, `cargo fmt --check`, `--locked`, `vitest run`. The four copies of the helper `PATH` code are one module.
+
+### Fixed
+- `open_in_ide` no longer runs arbitrary program names; "show in file manager" reveals instead of launching the path.
+- The project detail page looked up uptime by URL while results were stored by path.
+- Clicking the sidebar footer's equalizer button was nested inside another button.
+- Audio detection no longer stacks slow player queries; denied Automation or microphone permission is reported.
+
+### Known gaps
+- Release bundles are unsigned and not notarized.
+- Windows and Linux builds are verified by CI only; the app was not exercised by hand there.
+- Smart System Cleaner items other than npm, pnpm, pip and Docker are macOS only.
+
 ## [0.1.0] - 2026-11-27
 
 Initial public open-source release of **AffeXDesk — Developer & Founder Mission Control** (Tauri 2 + Rust + React 19 + TypeScript + Three.js WebGL2 + GSAP + SQLite).

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-dev-processes"
+description = "Enables the scan_dev_processes command without any pre-configured scope."
+commands.allow = ["scan_dev_processes"]
+
+[[permission]]
+identifier = "deny-scan-dev-processes"
+description = "Denies the scan_dev_processes command without any pre-configured scope."
+commands.deny = ["scan_dev_processes"]

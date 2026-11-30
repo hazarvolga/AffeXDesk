@@ -1,3 +1,4 @@
+import { currentPlatform } from "../lib/platform";
 import { useEffect, useState } from "react";
 import {
   BookOpen,
@@ -42,6 +43,13 @@ const REFRESH_OPTIONS = [
   { value: "30", label: "30 saniye (Düşük güç)" },
 ];
 
+function pickSettings(
+  all: Record<string, string>,
+  keys: string[],
+): Record<string, string> {
+  return Object.fromEntries(keys.map((key) => [key, all[key] ?? ""]));
+}
+
 export function SettingsView({
   workspaces,
   settings,
@@ -75,6 +83,15 @@ export function SettingsView({
     settings.ai_base_url || "http://127.0.0.1:11234/v1"
   );
   const [aiModel, setAiModel] = useState(settings.ai_model || "");
+  const [arcadeEnabled, setArcadeEnabled] = useState(
+    settings.module_arcade === "true"
+  );
+  const [equalizerEnabled, setEqualizerEnabled] = useState(
+    settings.module_equalizer === "true"
+  );
+  const [aiAllowRemote, setAiAllowRemote] = useState(
+    settings.ai_allow_remote === "true"
+  );
 
   const [saving, setSaving] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
@@ -94,6 +111,9 @@ export function SettingsView({
     setGitlabToken(settings.gitlab_token || "");
     setAiBaseUrl(settings.ai_base_url || "http://127.0.0.1:11234/v1");
     setAiModel(settings.ai_model || "");
+    setAiAllowRemote(settings.ai_allow_remote === "true");
+    setArcadeEnabled(settings.module_arcade === "true");
+    setEqualizerEnabled(settings.module_equalizer === "true");
   }, [settings]);
 
   function buildNextSettings(): Record<string, string> {
@@ -109,6 +129,9 @@ export function SettingsView({
       gitlab_token: gitlabToken.trim(),
       ai_base_url: aiBaseUrl.trim(),
       ai_model: aiModel.trim(),
+      ai_allow_remote: aiAllowRemote ? "true" : "false",
+      module_arcade: arcadeEnabled ? "true" : "false",
+      module_equalizer: equalizerEnabled ? "true" : "false",
     };
   }
 
@@ -136,8 +159,13 @@ export function SettingsView({
   async function handleTestAi() {
     setTestingAi(true);
     try {
-      await onSaveSettings(buildNextSettings());
-      const res = await api.checkAiStatus();
+      const res = await api.checkAiStatus(
+        pickSettings(buildNextSettings(), [
+          "ai_base_url",
+          "ai_model",
+          "ai_allow_remote",
+        ]),
+      );
       setAiTestResult(res);
     } catch (err) {
       onNotify?.("error", `AI bağlantı testi başarısız: ${String(err)}`);
@@ -149,8 +177,9 @@ export function SettingsView({
   async function handleTestSocial() {
     setTestingSocial(true);
     try {
-      await onSaveSettings(buildNextSettings());
-      const res = await api.fetchSocialSnapshot();
+      const res = await api.fetchSocialSnapshot(
+        pickSettings(buildNextSettings(), ["social_mcp_url"]),
+      );
       setSocialTestResult(res);
     } catch (err) {
       onNotify?.(
@@ -233,6 +262,30 @@ export function SettingsView({
                 <option value="en">English (EN)</option>
                 <option value="tr">Türkçe (TR)</option>
               </select>
+            </label>
+
+            <label className="form-field">
+              <span>
+                Müzik Equalizer (sistem sesini algılar; kapalıyken hiçbir ses
+                algılaması çalışmaz){currentPlatform === "windows"
+                  ? " · Windows'ta ses algılama yok, yalnızca macOS ve Linux"
+                  : ""}
+              </span>
+              <input
+                type="checkbox"
+                checked={equalizerEnabled}
+                disabled={currentPlatform === "windows"}
+                onChange={(e) => setEqualizerEnabled(e.target.checked)}
+              />
+            </label>
+
+            <label className="form-field">
+              <span>Gizli Arcade (Card Invaders) kısayolunu göster</span>
+              <input
+                type="checkbox"
+                checked={arcadeEnabled}
+                onChange={(e) => setArcadeEnabled(e.target.checked)}
+              />
             </label>
 
             <label className="form-field">
@@ -448,6 +501,18 @@ export function SettingsView({
                 placeholder="mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit"
                 value={aiModel}
                 onChange={(e) => setAiModel(e.target.value)}
+              />
+            </label>
+
+            <label className="form-field">
+              <span>
+                Uzak AI sunucusuna izin ver (sohbet içeriği bu adrese gider;
+                kapalıyken yalnızca bu bilgisayar kabul edilir)
+              </span>
+              <input
+                type="checkbox"
+                checked={aiAllowRemote}
+                onChange={(e) => setAiAllowRemote(e.target.checked)}
               />
             </label>
           </div>

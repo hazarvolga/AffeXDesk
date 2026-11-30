@@ -1,3 +1,4 @@
+import { clampInt } from "../lib/numbers";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
@@ -133,7 +134,11 @@ export function ProjectDetailView({
     void runAudit();
   }, [runAudit]);
 
-  const persistConfig = async (next: DevOpsRulesConfig, toastText?: string) => {
+  /** Resolves true when saved, so callers can keep what the user typed after a failure. */
+  const persistConfig = async (
+    next: DevOpsRulesConfig,
+    toastText?: string,
+  ): Promise<boolean> => {
     setSavingConfig(true);
     try {
       const saved = await api.saveDevOpsRulesConfig(next);
@@ -141,8 +146,10 @@ export function ProjectDetailView({
       const rep = await api.auditProjectRules(project.path);
       setAudit(rep);
       if (toastText) onNotify?.("success", toastText);
+      return true;
     } catch (err) {
       onNotify?.("error", `Kural ayarları kaydedilemedi: ${String(err)}`);
+      return false;
     } finally {
       setSavingConfig(false);
     }
@@ -179,19 +186,23 @@ export function ProjectDetailView({
       target_path: targetPath,
       pattern: draftCheckType === "file_contains" ? draftPattern.trim() : null,
       severity: draftSeverity,
-      weight: Math.max(1, Math.min(20, Number(draftWeight) || 6)),
+      weight: clampInt(draftWeight, 1, 20, 6),
       enabled: true,
     };
-    setDraftTitle("");
-    setDraftTargetPath("");
-    setDraftPattern("");
     void persistConfig(
       {
         ...rulesConfig,
         custom_rules: [...rulesConfig.custom_rules, newRule],
       },
       `Özel kural eklendi: ${title}`
-    );
+    ).then((saved) => {
+      // Clear the form only once the rule is stored; a failure keeps the typed text.
+      if (saved) {
+        setDraftTitle("");
+        setDraftTargetPath("");
+        setDraftPattern("");
+      }
+    });
   };
 
   const handleToggleCustom = (id: string) => {
@@ -565,8 +576,9 @@ export function ProjectDetailView({
                 type="number"
                 min={1}
                 max={20}
+                step={1}
                 value={draftWeight}
-                onChange={(e) => setDraftWeight(Number(e.target.value))}
+                onChange={(e) => setDraftWeight(clampInt(e.target.value, 1, 20, 6))}
                 title="Puan ağırlığı (1-20)"
                 style={{ width: 64 }}
               />

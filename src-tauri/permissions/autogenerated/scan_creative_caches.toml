@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-creative-caches"
+description = "Enables the scan_creative_caches command without any pre-configured scope."
+commands.allow = ["scan_creative_caches"]
+
+[[permission]]
+identifier = "deny-scan-creative-caches"
+description = "Denies the scan_creative_caches command without any pre-configured scope."
+commands.deny = ["scan_creative_caches"]

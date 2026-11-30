@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-client-project"
+description = "Enables the delete_client_project command without any pre-configured scope."
+commands.allow = ["delete_client_project"]
+
+[[permission]]
+identifier = "deny-delete-client-project"
+description = "Denies the delete_client_project command without any pre-configured scope."
+commands.deny = ["delete_client_project"]

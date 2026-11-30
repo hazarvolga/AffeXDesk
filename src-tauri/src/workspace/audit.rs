@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path};
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectCommitItem {
@@ -31,8 +30,8 @@ pub struct CustomDevOpsRule {
     pub check_type: String, // "file_exists" | "file_contains" | "file_absent"
     pub target_path: String,
     pub pattern: Option<String>,
-    pub severity: String,   // "warn" | "fail"
-    pub weight: u32,        // 1..=20
+    pub severity: String, // "warn" | "fail"
+    pub weight: u32,      // 1..=20
     pub enabled: bool,
 }
 
@@ -63,7 +62,7 @@ pub struct ProjectAuditReport {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::gitcmd::safe_git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -110,13 +109,6 @@ fn has_github_workflows(dir: &Path) -> bool {
     })
 }
 
-fn gitignore_covers_env(content: &str) -> bool {
-    content.lines().any(|line| {
-        let t = line.trim();
-        !t.starts_with('#') && (t == ".env" || t == ".env*" || t == ".env.*" || t == "*.env")
-    })
-}
-
 fn is_safe_relative_path(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -127,7 +119,10 @@ fn is_safe_relative_path(raw: &str) -> bool {
         return false;
     }
     for comp in p.components() {
-        if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
             return false;
         }
     }
@@ -315,7 +310,10 @@ pub fn audit_project_with_config(
                 category: "git".into(),
                 title: "Temiz Çalışma Ağacı".into(),
                 status: "warn".into(),
-                detail: format!("{} adet commit edilmemiş dosya bekliyor.", dirty_files.len()),
+                detail: format!(
+                    "{} adet commit edilmemiş dosya bekliyor.",
+                    dirty_files.len()
+                ),
                 fix_action: None,
                 is_custom: false,
             });
@@ -373,7 +371,7 @@ pub fn audit_project_with_config(
         };
         let ignores_env = gitignore_content
             .as_deref()
-            .map(gitignore_covers_env)
+            .map(crate::gitignore::gitignore_covers_env)
             .unwrap_or(false);
 
         if env_tracked {
@@ -676,10 +674,7 @@ pub fn audit_project_with_config(
             }
             "file_absent" => {
                 if !target.exists() {
-                    (
-                        true,
-                        format!("Temiz: {} projede yok.", custom.target_path),
-                    )
+                    (true, format!("Temiz: {} projede yok.", custom.target_path))
                 } else {
                     (
                         false,
@@ -852,8 +847,7 @@ mod tests {
             .iter()
             .any(|r| r.id == "gitignore_present" && r.status == "fail"));
 
-        let msg =
-            apply_project_rule_fix(&path_str, "create_gitignore").expect("creates gitignore");
+        let msg = apply_project_rule_fix(&path_str, "create_gitignore").expect("creates gitignore");
         assert!(msg.contains(".gitignore"));
         assert!(apply_project_rule_fix(&path_str, "create_gitignore").is_err());
 
@@ -866,15 +860,15 @@ mod tests {
     #[test]
     fn custom_rules_and_disabled_builtins_work_and_reject_traversal() {
         let dir = make_temp_project("custom");
-        fs::write(dir.join("tsconfig.json"), r#"{ "compilerOptions": { "strict": true } }"#)
-            .unwrap();
+        fs::write(
+            dir.join("tsconfig.json"),
+            r#"{ "compilerOptions": { "strict": true } }"#,
+        )
+        .unwrap();
         let path_str = dir.to_string_lossy().to_string();
 
         let cfg = DevOpsRulesConfig {
-            disabled_builtin_ids: vec![
-                "license_present".into(),
-                "handoff_or_spec".into(),
-            ],
+            disabled_builtin_ids: vec!["license_present".into(), "handoff_or_spec".into()],
             custom_rules: vec![
                 CustomDevOpsRule {
                     id: "c1".into(),
@@ -903,8 +897,14 @@ mod tests {
 
         let rep = audit_project_with_config(&path_str, &cfg).expect("custom audit succeeds");
         assert!(!rep.rules.iter().any(|r| r.id == "license_present"));
-        assert!(rep.rules.iter().any(|r| r.id == "c1" && r.status == "pass" && r.is_custom));
-        assert!(rep.rules.iter().any(|r| r.id == "c2" && r.status == "warn" && r.is_custom));
+        assert!(rep
+            .rules
+            .iter()
+            .any(|r| r.id == "c1" && r.status == "pass" && r.is_custom));
+        assert!(rep
+            .rules
+            .iter()
+            .any(|r| r.id == "c2" && r.status == "warn" && r.is_custom));
 
         let _ = fs::remove_dir_all(&dir);
     }

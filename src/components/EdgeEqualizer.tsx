@@ -4,6 +4,8 @@ export interface EdgeEqualizerProps {
   playing: boolean;
   enabled: boolean;
   liveMicReactive?: boolean;
+  /** Called when the microphone was refused so the user is told instead of seeing nothing. */
+  onMicDenied?: () => void;
 }
 
 const COLORS = [
@@ -18,6 +20,7 @@ export function EdgeEqualizer({
   playing,
   enabled,
   liveMicReactive = false,
+  onMicDenied,
 }: EdgeEqualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const active = (playing || liveMicReactive) && enabled;
@@ -65,7 +68,8 @@ export function EdgeEqualizer({
           freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
         })
         .catch(() => {
-          // Graceful fallback to synthetic wave if mic permission declined
+          // Fall back to the synthetic wave, but say why the live mode is not reacting.
+          if (!disposed) onMicDenied?.();
         });
     }
 

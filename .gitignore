@@ -3,3 +3,7 @@ dist
 src-tauri/target
 .DS_Store
 .env*
+
+# Tauri bundle icons must be tracked (some global ignore files match "icon*")
+!src-tauri/icons/
+!src-tauri/icons/**

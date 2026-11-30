@@ -16,14 +16,34 @@ pub struct UptimeResult {
 
 /// Checks multiple project URLs in parallel with a 5-second timeout.
 /// Each tuple in `targets` is `(project_path, url)`.
+/// Local and private-network targets are refused: the check would otherwise probe the user's own
+/// network (router, NAS, cloud metadata) for whichever URL a project file names.
 pub async fn check_urls(targets: Vec<(String, String)>) -> Vec<UptimeResult> {
+    check_urls_with_policy(targets, false).await
+}
+
+pub async fn check_urls_with_policy(
+    targets: Vec<(String, String)>,
+    allow_private: bool,
+) -> Vec<UptimeResult> {
     if targets.is_empty() {
         return Vec::new();
     }
 
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        let blocked = attempt.url().host_str().is_some_and(is_blocked_host);
+        if !allow_private && blocked {
+            attempt.error("redirect_to_private_address")
+        } else if attempt.previous().len() >= 5 {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    });
+
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(redirect_policy)
         .user_agent("AffeXDesk-Uptime/0.1")
         .build()
     {
@@ -48,7 +68,7 @@ pub async fn check_urls(targets: Vec<(String, String)>) -> Vec<UptimeResult> {
     for (idx, (project_path, url)) in targets.into_iter().enumerate() {
         let client = client.clone();
         join_set.spawn(async move {
-            let res = check_single_url(&client, project_path, url).await;
+            let res = check_single_url(&client, project_path, url, allow_private).await;
             (idx, res)
         });
     }
@@ -65,6 +85,62 @@ pub async fn check_urls(targets: Vec<(String, String)>) -> Vec<UptimeResult> {
     ordered.into_iter().flatten().collect()
 }
 
+fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(mapped));
+            }
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// True for IP literals in local/private ranges and for names that denote the local network.
+fn is_blocked_host(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return is_blocked_ip(ip);
+    }
+    host == "localhost"
+        || ["localhost", "local", "internal", "lan", "home.arpa"]
+            .iter()
+            .any(|suffix| host.ends_with(&format!(".{suffix}")))
+}
+
+/// Resolves the host and refuses it when any address is local or private (DNS rebinding guard).
+async fn resolves_to_private(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return true;
+    };
+    let Some(host) = parsed.host_str().map(str::to_string) else {
+        return true;
+    };
+    if is_blocked_host(&host) {
+        return true;
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let lookup = tokio::net::lookup_host((host.as_str(), port)).await;
+    lookup
+        .map(|addrs| addrs.into_iter().any(|a| is_blocked_ip(a.ip())))
+        .unwrap_or(false)
+}
+
 fn is_valid_http_url(url: &str) -> bool {
     let trimmed = url.trim();
     (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
@@ -75,9 +151,10 @@ async fn check_single_url(
     client: &reqwest::Client,
     project_path: String,
     url: String,
+    allow_private: bool,
 ) -> UptimeResult {
     let trimmed = url.trim().to_string();
-    if !is_valid_http_url(&trimmed) {
+    if !is_valid_http_url(&trimmed) || (!allow_private && resolves_to_private(&trimmed).await) {
         return UptimeResult {
             project_path,
             url,
@@ -175,7 +252,7 @@ mod tests {
             ("/proj/bad".to_string(), "file:///etc/passwd".to_string()),
         ];
 
-        let results = check_urls(targets).await;
+        let results = check_urls_with_policy(targets, true).await;
         assert_eq!(results.len(), 3);
 
         assert_eq!(results[0].project_path, "/proj/ok");
@@ -189,5 +266,48 @@ mod tests {
         assert_eq!(results[2].project_path, "/proj/bad");
         assert_eq!(results[2].status_code, None);
         assert_eq!(results[2].state, "down");
+    }
+
+    #[test]
+    fn local_and_private_addresses_are_blocked() {
+        for host in [
+            "localhost",
+            "app.localhost",
+            "printer.local",
+            "db.internal",
+            "nas.lan",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.9",
+            "172.31.255.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "[::1]",
+            "[fe80::1]",
+            "[fd00::5]",
+            "[::ffff:127.0.0.1]",
+        ] {
+            assert!(is_blocked_host(host), "{host} must be blocked");
+        }
+        for host in [
+            "example.com",
+            "8.8.8.8",
+            "172.32.0.1",
+            "[2606:4700::1111]",
+            "gitlab.com",
+        ] {
+            assert!(!is_blocked_host(host), "{host} must be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn default_check_refuses_loopback_targets_without_connecting() {
+        let base = spawn_mock_http_server().await;
+        let results = check_urls(vec![("/p".to_string(), format!("{base}/ok"))]).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status_code, None);
+        assert_eq!(results[0].state, "down");
     }
 }

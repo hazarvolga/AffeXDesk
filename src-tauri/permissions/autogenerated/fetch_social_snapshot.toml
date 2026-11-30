@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-social-snapshot"
+description = "Enables the fetch_social_snapshot command without any pre-configured scope."
+commands.allow = ["fetch_social_snapshot"]
+
+[[permission]]
+identifier = "deny-fetch-social-snapshot"
+description = "Denies the fetch_social_snapshot command without any pre-configured scope."
+commands.deny = ["fetch_social_snapshot"]

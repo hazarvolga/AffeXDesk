@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::time::SystemTime;
 
 pub const ALLOWLISTED_CACHE_DIRS: [&str; 9] = [
@@ -125,11 +124,23 @@ pub fn scan_workspaces(
 
 /// Safely deletes reclaimable cache directories after strict allowlist and traversal checks.
 /// Rejects the entire batch with `Err("forbidden_path: ...")` if any path violates security rules.
-pub fn clean_reclaimable_paths(paths: &[String]) -> Result<CleanResult, String> {
+///
+/// Every path must also sit inside one of the registered `roots`, directly under a real project
+/// directory, and outside any application bundle. The folder name alone is not enough: an
+/// allowlisted name such as `node_modules` also exists inside editors, npm globals and `~/.nvm`.
+pub fn clean_reclaimable_paths_within(
+    paths: &[String],
+    roots: &[PathBuf],
+) -> Result<CleanResult, String> {
+    let canonical_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|r| fs::canonicalize(r).ok())
+        .collect();
     let mut validated: Vec<PathBuf> = Vec::with_capacity(paths.len());
 
     for raw in paths {
         let checked = validate_cleanable_path(raw)?;
+        ensure_inside_project_in_roots(&checked, &canonical_roots)?;
         validated.push(checked);
     }
 
@@ -177,6 +188,35 @@ pub fn clean_reclaimable_paths(paths: &[String]) -> Result<CleanResult, String> 
     })
 }
 
+fn ensure_inside_project_in_roots(path: &Path, canonical_roots: &[PathBuf]) -> Result<(), String> {
+    let shown = path.display();
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("forbidden_path: no parent directory ({shown})"))?;
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|_| format!("forbidden_path: parent directory is missing ({shown})"))?;
+
+    if !canonical_roots
+        .iter()
+        .any(|root| canonical_parent.starts_with(root))
+    {
+        return Err(format!(
+            "forbidden_path: outside every registered workspace ({shown})"
+        ));
+    }
+    if canonical_parent.components().any(|c| {
+        matches!(c, Component::Normal(seg) if seg.to_str().is_some_and(|s| s.to_ascii_lowercase().ends_with(".app")))
+    }) {
+        return Err(format!("forbidden_path: inside an application bundle ({shown})"));
+    }
+    if !is_project_dir(&canonical_parent) {
+        return Err(format!(
+            "forbidden_path: parent is not a project directory ({shown})"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_cleanable_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -185,7 +225,9 @@ fn validate_cleanable_path(raw: &str) -> Result<PathBuf, String> {
 
     let path = Path::new(trimmed);
     if !path.is_absolute() {
-        return Err(format!("forbidden_path: relative path not allowed ({trimmed})"));
+        return Err(format!(
+            "forbidden_path: relative path not allowed ({trimmed})"
+        ));
     }
 
     for comp in path.components() {
@@ -226,10 +268,7 @@ fn validate_cleanable_path(raw: &str) -> Result<PathBuf, String> {
             break;
         }
         #[cfg(target_os = "macos")]
-        if matches!(
-            ancestor.to_str(),
-            Some("/var" | "/tmp" | "/etc")
-        ) {
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
             continue;
         }
         if let Ok(meta) = fs::symlink_metadata(ancestor) {
@@ -457,7 +496,7 @@ fn inspect_git(dir: &Path) -> (Option<String>, usize, Option<String>) {
     let mut branch: Option<String> = None;
     let mut dirty_count: usize = 0;
 
-    if let Ok(output) = Command::new("git")
+    if let Ok(output) = crate::gitcmd::safe_git()
         .arg("-C")
         .arg(dir)
         .args(["status", "--porcelain=v1", "-b"])
@@ -475,7 +514,7 @@ fn inspect_git(dir: &Path) -> (Option<String>, usize, Option<String>) {
         }
     }
 
-    let last_commit = Command::new("git")
+    let last_commit = crate::gitcmd::safe_git()
         .arg("-C")
         .arg(dir)
         .args(["log", "-1", "--format=%cs %s"])
@@ -537,7 +576,11 @@ fn calculate_progress(dir: &Path) -> (usize, usize, Option<u8>) {
     }
 
     let pct = if total > 0 {
-        Some(((done as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u8)
+        Some(
+            ((done as f64 / total as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8,
+        )
     } else {
         None
     };
@@ -801,8 +844,11 @@ mod tests {
         assert_eq!(report.total_reclaimable_bytes, 4096);
 
         // Clean node_modules safely
-        let clean_res = clean_reclaimable_paths(&[p.reclaimable_dirs[0].path.clone()])
-            .expect("clean allowlisted node_modules");
+        let clean_res = clean_reclaimable_paths_within(
+            &[p.reclaimable_dirs[0].path.clone()],
+            std::slice::from_ref(&root),
+        )
+        .expect("clean allowlisted node_modules");
         assert_eq!(clean_res.cleaned_count, 1);
         assert_eq!(clean_res.freed_bytes, 4096);
         assert!(clean_res.errors.is_empty());
@@ -819,22 +865,32 @@ mod tests {
         fs::create_dir_all(&git_dir).expect("create .git");
         fs::create_dir_all(&src_dir).expect("create src");
 
-        let git_err = clean_reclaimable_paths(&[git_dir.to_string_lossy().to_string()])
-            .expect_err("must reject .git");
+        let git_err = clean_reclaimable_paths_within(
+            &[git_dir.to_string_lossy().to_string()],
+            std::slice::from_ref(&root),
+        )
+        .expect_err("must reject .git");
         assert!(git_err.starts_with("forbidden_path:"));
         assert!(git_dir.exists());
 
-        let src_err = clean_reclaimable_paths(&[src_dir.to_string_lossy().to_string()])
-            .expect_err("must reject src");
+        let src_err = clean_reclaimable_paths_within(
+            &[src_dir.to_string_lossy().to_string()],
+            std::slice::from_ref(&root),
+        )
+        .expect_err("must reject src");
         assert!(src_err.starts_with("forbidden_path:"));
         assert!(src_dir.exists());
 
         let traversal = format!("{}/../node_modules", root.display());
-        let trav_err = clean_reclaimable_paths(&[traversal]).expect_err("must reject .. traversal");
+        let trav_err = clean_reclaimable_paths_within(&[traversal], std::slice::from_ref(&root))
+            .expect_err("must reject .. traversal");
         assert!(trav_err.starts_with("forbidden_path:"));
 
-        let rel_err = clean_reclaimable_paths(&["node_modules".to_string()])
-            .expect_err("must reject relative path");
+        let rel_err = clean_reclaimable_paths_within(
+            &["node_modules".to_string()],
+            std::slice::from_ref(&root),
+        )
+        .expect_err("must reject relative path");
         assert!(rel_err.starts_with("forbidden_path:"));
 
         #[cfg(unix)]
@@ -844,21 +900,84 @@ mod tests {
             fs::create_dir_all(&real_nm).expect("create real_target");
             let sym_nm = root.join("node_modules");
             symlink(&real_nm, &sym_nm).expect("create symlink node_modules");
-            let sym_err = clean_reclaimable_paths(&[sym_nm.to_string_lossy().to_string()])
-                .expect_err("must reject symlink target");
+            let sym_err = clean_reclaimable_paths_within(
+                &[sym_nm.to_string_lossy().to_string()],
+                std::slice::from_ref(&root),
+            )
+            .expect_err("must reject symlink target");
             assert!(sym_err.starts_with("forbidden_path:"));
             assert!(real_nm.exists());
 
             let sym_parent = root.join("sym_parent");
             symlink(&root, &sym_parent).expect("create symlink parent");
-            let sym_parent_err = clean_reclaimable_paths(&[sym_parent
-                .join("dist")
-                .to_string_lossy()
-                .to_string()])
+            let sym_parent_err = clean_reclaimable_paths_within(
+                &[sym_parent.join("dist").to_string_lossy().to_string()],
+                std::slice::from_ref(&root),
+            )
             .expect_err("must reject symlink ancestor");
             assert!(sym_parent_err.starts_with("forbidden_path:"));
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_clean_only_inside_registered_workspaces_and_real_projects() {
+        let workspace = make_temp_dir("ws_scope_root");
+        let outside = make_temp_dir("ws_scope_outside");
+
+        // A real project inside the registered workspace: allowed.
+        let proj = workspace.join("app");
+        fs::create_dir_all(proj.join("node_modules")).expect("project cache");
+        fs::write(proj.join("package.json"), "{}").expect("manifest");
+        let ok = clean_reclaimable_paths_within(
+            &[proj.join("node_modules").to_string_lossy().to_string()],
+            std::slice::from_ref(&workspace),
+        )
+        .expect("project cache inside the workspace");
+        assert_eq!(ok.cleaned_count, 1);
+
+        // Same shape, but outside every registered workspace (an npm global, an editor bundle).
+        let stray = outside.join("tool");
+        fs::create_dir_all(stray.join("node_modules")).expect("stray cache");
+        fs::write(stray.join("package.json"), "{}").expect("manifest");
+        let err = clean_reclaimable_paths_within(
+            &[stray.join("node_modules").to_string_lossy().to_string()],
+            std::slice::from_ref(&workspace),
+        )
+        .expect_err("outside the workspace");
+        assert!(err.starts_with("forbidden_path:"), "{err}");
+        assert!(stray.join("node_modules").exists());
+
+        // Inside the workspace, but the parent is not a project: an allowlisted name alone is not enough.
+        let plain = workspace.join("notes");
+        fs::create_dir_all(plain.join("dist")).expect("plain dist");
+        let err = clean_reclaimable_paths_within(
+            &[plain.join("dist").to_string_lossy().to_string()],
+            std::slice::from_ref(&workspace),
+        )
+        .expect_err("parent is not a project");
+        assert!(err.starts_with("forbidden_path:"), "{err}");
+
+        // An application bundle that happens to sit in the workspace is never a cache target.
+        let bundle = workspace.join("Editor.app/Contents/Resources/app");
+        fs::create_dir_all(bundle.join("node_modules")).expect("bundle cache");
+        fs::write(bundle.join("package.json"), "{}").expect("manifest");
+        let err = clean_reclaimable_paths_within(
+            &[bundle.join("node_modules").to_string_lossy().to_string()],
+            std::slice::from_ref(&workspace),
+        )
+        .expect_err("application bundle");
+        assert!(err.starts_with("forbidden_path:"), "{err}");
+
+        // No registered workspace means nothing may be cleaned.
+        let none = clean_reclaimable_paths_within(
+            &[proj.join("node_modules").to_string_lossy().to_string()],
+            &[],
+        );
+        assert!(none.is_err());
+
+        let _ = fs::remove_dir_all(&workspace);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

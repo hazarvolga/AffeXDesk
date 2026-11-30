@@ -42,6 +42,8 @@ pub struct CleanerRunReport {
     pub succeeded: usize,
     pub failed: usize,
     pub needs_docker_restart: bool,
+    /// Items whose size could not be measured; their `freed_bytes` of 0 means "unknown".
+    pub freed_unknown_ids: Vec<String>,
     pub results: Vec<CleanerRunItemResult>,
 }
 
@@ -94,66 +96,7 @@ pub fn invalidate_cleaner_cache() {
     }
 }
 
-fn extended_path_env() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
-    let mut extra: Vec<String> = Vec::new();
-
-    if let Some(home) = dirs::home_dir() {
-        let user_dirs: Vec<PathBuf> = if cfg!(target_os = "macos") {
-            vec![
-                home.join("Library/pnpm/bin"),
-                home.join("Library/pnpm"),
-                home.join(".local/bin"),
-                home.join(".cargo/bin"),
-                home.join(".volta/bin"),
-                home.join(".fnm/current/bin"),
-                home.join(".asdf/shims"),
-                home.join(".mise/shims"),
-            ]
-        } else if cfg!(target_os = "windows") {
-            vec![
-                home.join(".local/bin"),
-                home.join(".cargo/bin"),
-                home.join(".volta/bin"),
-            ]
-        } else {
-            vec![
-                home.join(".local/share/pnpm"),
-                home.join(".local/bin"),
-                home.join(".cargo/bin"),
-                home.join(".volta/bin"),
-                home.join(".fnm/current/bin"),
-                home.join(".asdf/shims"),
-                home.join(".mise/shims"),
-            ]
-        };
-        for d in user_dirs {
-            if let Some(s) = d.to_str() {
-                extra.push(s.to_string());
-            }
-        }
-    }
-
-    if cfg!(target_os = "macos") {
-        extra.extend(
-            ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-                .iter()
-                .map(|s| (*s).to_string()),
-        );
-    } else if !cfg!(target_os = "windows") {
-        extra.extend(
-            ["/usr/local/bin", "/usr/bin", "/bin"]
-                .iter()
-                .map(|s| (*s).to_string()),
-        );
-    }
-
-    if !current.is_empty() {
-        extra.push(current);
-    }
-    extra.join(sep)
-}
+use crate::pathenv::extended_path_env;
 
 fn run_cli_with_timeout(bin: &str, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     use std::io::Read;
@@ -169,6 +112,32 @@ fn run_cli_with_timeout(bin: &str, args: &[&str], timeout_secs: u64) -> Result<S
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("{bin} çalıştırılamadı: {err}"))?;
+
+    // Drain both pipes while the child runs; otherwise output beyond the OS pipe buffer blocks
+    // the child and the command only ends through the timeout.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            if let Some(mut pipe) = pipe {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                buf = String::from_utf8_lossy(&bytes).into_owned();
+            }
+            buf
+        })
+    };
+    let out_reader = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_reader = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
 
     let started = Instant::now();
     let status = loop {
@@ -192,14 +161,8 @@ fn run_cli_with_timeout(bin: &str, args: &[&str], timeout_secs: u64) -> Result<S
         }
     };
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut stdout);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-    }
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
 
     if !status.success() {
         let err_trim = stderr.trim().to_string();
@@ -356,11 +319,31 @@ fn inspect_docker_df() -> DockerDfSummary {
     DockerDfSummary::default()
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+thread_local! {
+    static MEASURE_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn mark_measure_failed() {
+    MEASURE_FAILED.with(|flag| flag.set(true));
+}
+
+/// Returns whether a size measurement on this thread timed out or failed since the last call.
+/// A failed measurement yields 0, which must be reported as "unknown", not as "nothing freed".
+fn take_measure_failed() -> bool {
+    MEASURE_FAILED.with(|flag| flag.replace(false))
+}
+
+const MEASURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn measure_dir_fast(path: &Path) -> u64 {
+    measure_dir_with_timeout(path, MEASURE_TIMEOUT)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn measure_dir_with_timeout(path: &Path, timeout: std::time::Duration) -> u64 {
     use std::io::Read;
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     if !path.exists() {
         return 0;
@@ -372,6 +355,7 @@ fn measure_dir_fast(path: &Path) -> u64 {
         .stderr(Stdio::null())
         .spawn()
     else {
+        mark_measure_failed();
         return 0;
     };
 
@@ -388,19 +372,22 @@ fn measure_dir_fast(path: &Path) -> u64 {
                         return kb.saturating_mul(1024);
                     }
                 }
+                mark_measure_failed();
                 return 0;
             }
             Ok(None) => {
-                if started.elapsed() >= Duration::from_secs(30) {
+                if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    mark_measure_failed();
                     return 0;
                 }
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(std::time::Duration::from_millis(40));
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                mark_measure_failed();
                 return 0;
             }
         }
@@ -408,7 +395,7 @@ fn measure_dir_fast(path: &Path) -> u64 {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn measure_dir_fast(path: &Path) -> u64 {
+fn measure_dir_with_timeout(path: &Path, _timeout: std::time::Duration) -> u64 {
     fn walk(p: &Path) -> u64 {
         let Ok(meta) = fs::symlink_metadata(p) else {
             return 0;
@@ -433,9 +420,38 @@ fn measure_dir_fast(path: &Path) -> u64 {
     walk(path)
 }
 
+/// Remembers that stopped containers were pruned. Volumes that only those containers used turn
+/// "unused" afterwards, so a later volume prune (even in another run) could delete their data.
+#[derive(Default)]
+struct PruneGuard {
+    containers_pruned: std::sync::atomic::AtomicBool,
+}
+
+impl PruneGuard {
+    fn note_container_prune(&self) {
+        self.containers_pruned
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn volume_prune_blocked(&self, containers_in_same_batch: bool) -> bool {
+        containers_in_same_batch
+            || self
+                .containers_pruned
+                .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+fn prune_guard() -> &'static PruneGuard {
+    static GUARD: OnceLock<PruneGuard> = OnceLock::new();
+    GUARD.get_or_init(PruneGuard::default)
+}
+
 fn pnpm_store_paths(home: &Path) -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
-        vec![home.join("Library/pnpm"), home.join("Library/Caches/pnpm")]
+        vec![
+            home.join("Library/pnpm/store"),
+            home.join("Library/Caches/pnpm"),
+        ]
     } else if cfg!(target_os = "windows") {
         let mut out = Vec::new();
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -521,7 +537,10 @@ fn clear_directory_contents(dir: &Path) -> Result<(), String> {
         Err(e) => return Err(format!("Klasör bilgisi alınamadı ({}): {e}", dir.display())),
     };
     if meta.file_type().is_symlink() {
-        return Err(format!("Güvenlik hatası: Symlink dizin temizlenemez ({})", dir.display()));
+        return Err(format!(
+            "Güvenlik hatası: Symlink dizin temizlenemez ({})",
+            dir.display()
+        ));
     }
     if !meta.is_dir() {
         return Err(format!("Hedef bir klasör değil ({})", dir.display()));
@@ -674,7 +693,10 @@ pub fn scan_system_cleaner() -> Result<CleanerScanReport, String> {
             size_bytes: pnpm_bytes,
             default_selected: true,
             path_hint: pnpm_paths.first().map(|p| p.to_string_lossy().to_string()),
-            note: Some("Aktif projelerdeki node_modules'a dokunmaz, yalnızca sahipsiz paketleri temizler.".to_string()),
+            note: Some(
+                "Aktif projelerdeki node_modules'a dokunmaz, yalnızca sahipsiz paketleri temizler."
+                    .to_string(),
+            ),
         });
     }
 
@@ -742,7 +764,10 @@ pub fn scan_system_cleaner() -> Result<CleanerScanReport, String> {
                 size_bytes: brew_bytes,
                 default_selected: true,
                 path_hint: Some(brew_dir.to_string_lossy().to_string()),
-                note: Some("Kurulu brew araçlarına dokunmaz, yalnızca eski indirme dosyalarını siler.".to_string()),
+                note: Some(
+                    "Kurulu brew araçlarına dokunmaz, yalnızca eski indirme dosyalarını siler."
+                        .to_string(),
+                ),
             });
         }
 
@@ -776,7 +801,9 @@ pub fn scan_system_cleaner() -> Result<CleanerScanReport, String> {
                 size_bytes: updater_bytes,
                 default_selected: true,
                 path_hint: Some(home.join("Library/Caches").to_string_lossy().to_string()),
-                note: Some("Kurulumu tamamlanmış eski DMG/ZIP güncelleme önbellekleridir.".to_string()),
+                note: Some(
+                    "Kurulumu tamamlanmış eski DMG/ZIP güncelleme önbellekleridir.".to_string(),
+                ),
             });
         }
     }
@@ -805,13 +832,17 @@ pub fn scan_system_cleaner() -> Result<CleanerScanReport, String> {
         items.push(CleanerItem {
             id: "browser_caches".to_string(),
             title: "Tarayıcı Önbellekleri (Chrome & Firefox)".to_string(),
-            subtitle: "Yalnızca geçici sayfa/görsel önbelleği (şifre & sekmeler korunur)".to_string(),
+            subtitle: "Yalnızca geçici sayfa/görsel önbelleği (şifre & sekmeler korunur)"
+                .to_string(),
             category: "browsers".to_string(),
             risk: "review".to_string(),
             size_bytes: b_bytes,
             default_selected: false,
             path_hint: b_paths.first().map(|p| p.to_string_lossy().to_string()),
-            note: Some("Yer imleri, şifreler ve oturumlar silinmez; yalnızca geçici önbellek temizlenir.".to_string()),
+            note: Some(
+                "Yer imleri, şifreler ve oturumlar silinmez; yalnızca geçici önbellek temizlenir."
+                    .to_string(),
+            ),
         });
     }
 
@@ -857,6 +888,7 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
     let mut succeeded = 0usize;
     let mut failed = 0usize;
     let mut needs_docker_restart = false;
+    let mut freed_unknown_ids: Vec<String> = Vec::new();
 
     let has_stopped_containers = item_ids
         .iter()
@@ -864,6 +896,7 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
 
     for raw_id in item_ids {
         let id = raw_id.trim();
+        let _ = take_measure_failed();
         let res = match id {
             "docker_build_cache" => {
                 let before = inspect_docker_df().build_cache_bytes;
@@ -914,6 +947,8 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
                 }
             }
             "docker_stopped_containers" => {
+                // Mark first: even a partly failed prune may already have removed containers.
+                prune_guard().note_container_prune();
                 let before = inspect_docker_df().containers_reclaimable_bytes;
                 match run_cli("docker", &["container", "prune", "-f"]) {
                     Ok(_) => {
@@ -938,13 +973,13 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
                 }
             }
             "docker_unused_volumes" => {
-                if has_stopped_containers {
+                if prune_guard().volume_prune_blocked(has_stopped_containers) {
                     CleanerRunItemResult {
                         id: id.to_string(),
                         title: "Kullanılmayan Docker Volume'leri".to_string(),
                         ok: false,
                         freed_bytes: 0,
-                        message: "Güvenlik kilidi: Durmuş konteyner temizliği ile volume temizliği aynı anda çalıştırılamaz".to_string(),
+                        message: "Güvenlik kilidi: Durmuş konteynerler temizlendiyse (bu çalıştırmada veya uygulama açıkken daha önce) volume temizliği, o konteynerlerin verisini silebilir. Uygulamayı yeniden başlatıp önce Docker'ı kontrol edin.".to_string(),
                     }
                 } else {
                     let before = inspect_docker_df().volumes_reclaimable_bytes;
@@ -958,7 +993,9 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
                                 title: "Kullanılmayan Docker Volume'leri".to_string(),
                                 ok: true,
                                 freed_bytes: freed,
-                                message: "Sahipsiz (dangling) anonim Docker volume'leri temizlendi.".to_string(),
+                                message:
+                                    "Sahipsiz (dangling) anonim Docker volume'leri temizlendi."
+                                        .to_string(),
                             }
                         }
                         Err(e) => CleanerRunItemResult {
@@ -1158,6 +1195,9 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
             },
         };
 
+        if take_measure_failed() {
+            freed_unknown_ids.push(id.to_string());
+        }
         if res.ok {
             succeeded += 1;
             total_freed_bytes = total_freed_bytes.saturating_add(res.freed_bytes);
@@ -1175,6 +1215,7 @@ pub fn run_system_cleaner(item_ids: &[String]) -> Result<CleanerRunReport, Strin
         succeeded,
         failed,
         needs_docker_restart: cfg!(target_os = "macos") && needs_docker_restart,
+        freed_unknown_ids,
         results,
     })
 }
@@ -1202,6 +1243,63 @@ pub fn restart_docker_desktop() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn cli_with_large_stdout_and_stderr_does_not_deadlock() {
+        // 300 KB on both pipes exceeds the OS pipe buffer; reading only after exit would hang.
+        let out = run_cli_with_timeout(
+            "sh",
+            &[
+                "-c",
+                "head -c 300000 /dev/zero | tr '\\0' a; head -c 300000 /dev/zero | tr '\\0' b >&2",
+            ],
+            10,
+        )
+        .expect("command must finish");
+        assert_eq!(out.len(), 300000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_measurement_is_reported_as_unknown_not_zero() {
+        let _ = take_measure_failed();
+        let size = measure_dir_with_timeout(Path::new("/usr"), std::time::Duration::ZERO);
+        assert_eq!(size, 0);
+        assert!(take_measure_failed(), "timeout must flag the measurement");
+        assert!(!take_measure_failed(), "flag is cleared once taken");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_measurement_does_not_flag_failure() {
+        let _ = take_measure_failed();
+        let dir = std::env::temp_dir().join(format!("affexdesk_measure_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.bin"), vec![1u8; 8192]).unwrap();
+        assert!(measure_dir_fast(&dir) > 0);
+        assert!(!take_measure_failed());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn volumes_cannot_be_pruned_after_containers_were_pruned_in_any_earlier_call() {
+        let guard = PruneGuard::default();
+        assert!(!guard.volume_prune_blocked(false));
+        assert!(guard.volume_prune_blocked(true), "same batch");
+        guard.note_container_prune();
+        assert!(guard.volume_prune_blocked(false), "later, separate call");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pnpm_item_measures_the_store_not_the_whole_pnpm_home() {
+        let home = Path::new("/Users/someone");
+        let paths = pnpm_store_paths(home);
+        assert!(!paths.contains(&home.join("Library/pnpm")));
+        assert!(paths.contains(&home.join("Library/pnpm/store")));
+    }
+
     use super::*;
 
     #[test]
@@ -1239,7 +1337,8 @@ mod tests {
     #[test]
     fn run_system_cleaner_rejects_empty_and_unknown_ids() {
         assert!(run_system_cleaner(&[]).is_err());
-        let rep = run_system_cleaner(&["rm_rf_root".to_string()]).expect("returns structured report");
+        let rep =
+            run_system_cleaner(&["rm_rf_root".to_string()]).expect("returns structured report");
         assert_eq!(rep.succeeded, 0);
         assert_eq!(rep.failed, 1);
         assert!(!rep.results[0].ok);
@@ -1267,7 +1366,8 @@ mod tests {
             fs::write(real_dir.join("keep.txt"), b"keep").unwrap();
             symlink(&real_dir, &link_dir).unwrap();
 
-            let err = clear_directory_contents(&link_dir).expect_err("symlink dir must be rejected");
+            let err =
+                clear_directory_contents(&link_dir).expect_err("symlink dir must be rejected");
             assert!(err.contains("Symlink"));
             assert!(real_dir.join("keep.txt").exists());
 

@@ -5,24 +5,45 @@ use std::process::Command;
 pub fn open_in_file_manager(path: &str) -> Result<(), String> {
     let target = validate_existing_path(path)?;
 
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(target).spawn();
-
-    #[cfg(target_os = "windows")]
-    let status = Command::new("explorer").arg(target).spawn();
-
-    #[cfg(target_os = "linux")]
-    let status = Command::new("xdg-open").arg(target).spawn();
-
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    let status: std::io::Result<std::process::Child> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "unsupported operating system",
-    ));
-
-    status
+    // Reveal, never launch: `open x.app`, `xdg-open x.desktop` or `explorer x.exe` would run it.
+    let (program, args) = reveal_command(target);
+    Command::new(program)
+        .args(args)
+        .spawn()
         .map(|_| ())
         .map_err(|err| format!("failed to open file manager for '{path}': {err}"))
+}
+
+/// Program and arguments that show `target` in the native file manager without running it.
+fn reveal_command(target: &Path) -> (String, Vec<String>) {
+    // A relative path such as `-a` would otherwise be parsed as an option by the opener tool.
+    let shown = if target.is_relative() {
+        Path::new(".").join(target)
+    } else {
+        target.to_path_buf()
+    };
+    let shown = shown.to_string_lossy().into_owned();
+
+    #[cfg(target_os = "macos")]
+    return ("open".to_owned(), vec!["-R".to_owned(), shown]);
+
+    #[cfg(target_os = "windows")]
+    return ("explorer".to_owned(), vec![format!("/select,{shown}")]);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        // Folders open as they are; for a file, show its folder so nothing is executed.
+        let folder = if Path::new(&shown).is_dir() {
+            shown
+        } else {
+            Path::new(&shown)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| ".".to_owned())
+        };
+        ("xdg-open".to_owned(), vec![folder])
+    }
 }
 
 /// Opens a project directory in the requested IDE (`code`, `cursor`, `antigravity`),
@@ -35,7 +56,11 @@ pub fn open_in_ide(path: &str, ide: Option<&str>) -> Result<(), String> {
             if !is_safe_ide_name(requested) {
                 return Err(format!("invalid_ide_name: '{requested}'"));
             }
-            vec![requested]
+            vec![ALLOWED_IDES
+                .iter()
+                .copied()
+                .find(|known| known.eq_ignore_ascii_case(requested.trim()))
+                .unwrap_or("code")]
         }
         None => vec!["cursor", "code", "antigravity"],
     };
@@ -185,7 +210,9 @@ fn validate_http_url(url: &str) -> Result<&str, String> {
         return Err("invalid_url_scheme: empty url".to_string());
     }
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("invalid_url_scheme: control or whitespace in '{trimmed}'"));
+        return Err(format!(
+            "invalid_url_scheme: control or whitespace in '{trimmed}'"
+        ));
     }
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         Ok(trimmed)
@@ -196,11 +223,12 @@ fn validate_http_url(url: &str) -> Result<&str, String> {
     }
 }
 
-fn is_safe_ide_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+/// The only programs `open_in_ide` may start. A letters-and-digits check is not enough:
+/// `python3`, `bash` or `rm` pass it and would run on the project path.
+const ALLOWED_IDES: [&str; 3] = ["cursor", "code", "antigravity"];
+
+pub(crate) fn is_safe_ide_name(name: &str) -> bool {
+    ALLOWED_IDES.contains(&name.trim().to_ascii_lowercase().as_str())
 }
 
 fn try_spawn_ide(ide: &str, target: &Path) -> bool {
@@ -266,5 +294,58 @@ mod tests {
         assert!(is_safe_ide_name("antigravity"));
         assert!(!is_safe_ide_name("code; rm -rf /"));
         assert!(!is_safe_ide_name("../bin/sh"));
+    }
+
+    #[test]
+    fn test_ide_name_is_an_allowlist_not_a_character_check() {
+        // These pass a letters-and-digits check but would run an arbitrary program on a file.
+        for program in [
+            "python3",
+            "bash",
+            "sh",
+            "rm",
+            "unlink",
+            "node",
+            "open",
+            "osascript",
+        ] {
+            assert!(
+                !is_safe_ide_name(program),
+                "{program} must not be accepted as an IDE"
+            );
+        }
+        assert!(is_safe_ide_name("Cursor"), "matching is case-insensitive");
+        assert!(is_safe_ide_name(" code "), "surrounding spaces are ignored");
+    }
+
+    #[test]
+    fn test_file_manager_only_reveals_and_never_launches_the_target() {
+        let (program, args) = reveal_command(Path::new("/tmp/Evil.app"));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(program, "open");
+            assert_eq!(
+                args.first().map(String::as_str),
+                Some("-R"),
+                "must reveal, not run the app"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(program, "xdg-open");
+            // Opening the parent folder shows the file without executing it.
+            assert_eq!(args, vec!["/tmp".to_owned()]);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(program, "explorer");
+            assert!(args[0].starts_with("/select,"));
+        }
+        // A path that starts with a dash must not be read as an option.
+        let (_, dash_args) = reveal_command(Path::new("-a"));
+        assert!(
+            !dash_args.iter().any(|a| a == "-a"),
+            "option injection: {dash_args:?}"
+        );
     }
 }

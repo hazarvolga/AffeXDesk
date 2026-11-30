@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-local-project"
+description = "Enables the create_local_project command without any pre-configured scope."
+commands.allow = ["create_local_project"]
+
+[[permission]]
+identifier = "deny-create-local-project"
+description = "Denies the create_local_project command without any pre-configured scope."
+commands.deny = ["create_local_project"]

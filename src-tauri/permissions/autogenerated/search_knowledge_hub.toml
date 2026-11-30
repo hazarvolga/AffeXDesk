@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-search-knowledge-hub"
+description = "Enables the search_knowledge_hub command without any pre-configured scope."
+commands.allow = ["search_knowledge_hub"]
+
+[[permission]]
+identifier = "deny-search-knowledge-hub"
+description = "Denies the search_knowledge_hub command without any pre-configured scope."
+commands.deny = ["search_knowledge_hub"]

@@ -12,6 +12,13 @@ export type ProcessCategory =
   | "other";
 export type UptimeState = "online" | "degraded" | "down";
 
+/** Proof that step 1 of the permanent delete ran for this exact path. */
+export interface PermanentDeleteTicket {
+  token: string;
+  path: string;
+  size_bytes: number;
+}
+
 export interface SystemMetrics {
   cpu_usage_pct: number;
   cpu_cores: number;
@@ -34,6 +41,9 @@ export interface SystemMetrics {
   collected_at: string;
 }
 
+/** `killed_instead_of_closed`: this platform cannot ask a process to close, so it was killed. */
+export type KillOutcome = "done" | "killed_instead_of_closed";
+
 export interface DevProcess {
   pid: number;
   name: string;
@@ -44,6 +54,7 @@ export interface DevProcess {
   cwd: string | null;
   cmd_preview: string;
   runtime_secs: number;
+  start_time: number;
   is_zombie_candidate: boolean;
 }
 
@@ -260,6 +271,16 @@ export interface EnvHygieneItem {
   key_names: string[];
 }
 
+/** An idle Node.js process the render mode would close; shown before anything is killed. */
+export interface FocusKillCandidate {
+  pid: number;
+  name: string;
+  memory_bytes: number;
+  ports: number[];
+  cwd: string | null;
+  cmd_preview: string;
+}
+
 export interface FocusModeResult {
   mode: string;
   summary: string;
@@ -347,6 +368,8 @@ export interface CleanerRunItemResult {
 }
 
 export interface CleanerRunReport {
+  /** Items whose size could not be measured; their freed_bytes of 0 means "unknown". */
+  freed_unknown_ids: string[];
   total_freed_bytes: number;
   succeeded: number;
   failed: number;
@@ -476,6 +499,8 @@ export interface AudioPlaybackStatus {
   playing: boolean;
   source: string | null;
   track: string | null;
+  /** e.g. "automation_denied" when macOS blocked the player query. */
+  error?: string | null;
 }
 
 export const api = {
@@ -491,10 +516,15 @@ export const api = {
     return invoke<DevProcessReport>("scan_dev_processes");
   },
 
-  killDevProcess(params: { pid: number; force?: boolean }): Promise<void> {
-    return invoke<void>("kill_dev_process", {
+  killDevProcess(params: {
+    pid: number;
+    force?: boolean;
+    startedAt?: number;
+  }): Promise<KillOutcome> {
+    return invoke<KillOutcome>("kill_dev_process", {
       pid: params.pid,
       force: params.force ?? false,
+      startedAt: params.startedAt ?? null,
     });
   },
 
@@ -597,8 +627,13 @@ export const api = {
     return invoke<string>("create_local_project", args);
   },
 
-  fetchSocialSnapshot(): Promise<SocialBridgeSnapshot> {
-    return invoke<SocialBridgeSnapshot>("fetch_social_snapshot");
+  /** `trialSettings` tries unsaved form values without storing them. */
+  fetchSocialSnapshot(
+    trialSettings?: Record<string, string>,
+  ): Promise<SocialBridgeSnapshot> {
+    return invoke<SocialBridgeSnapshot>("fetch_social_snapshot", {
+      trialSettings: trialSettings ?? null,
+    });
   },
 
   inspectKnowledgeHub(): Promise<KnowledgeOverview> {
@@ -615,8 +650,10 @@ export const api = {
     });
   },
 
-  checkAiStatus(): Promise<AiStatus> {
-    return invoke<AiStatus>("check_ai_status");
+  checkAiStatus(trialSettings?: Record<string, string>): Promise<AiStatus> {
+    return invoke<AiStatus>("check_ai_status", {
+      trialSettings: trialSettings ?? null,
+    });
   },
 
   aiChat(messages: CopilotMessage[]): Promise<CopilotReply> {
@@ -654,10 +691,18 @@ export const api = {
     return invoke<EnvHygieneItem[]>("scan_env_hygiene");
   },
 
+  previewFocusModeRender(): Promise<FocusKillCandidate[]> {
+    return invoke<FocusKillCandidate[]>("preview_focus_mode_render");
+  },
+
   activateFocusMode(
-    mode: "render" | "webdev" | "publish"
+    mode: "render" | "webdev" | "publish",
+    confirmedPids?: number[]
   ): Promise<FocusModeResult> {
-    return invoke<FocusModeResult>("activate_focus_mode", { mode });
+    return invoke<FocusModeResult>("activate_focus_mode", {
+      mode,
+      confirmedPids: confirmedPids ?? null,
+    });
   },
 
   checkFullDiskAccess(): Promise<boolean> {
@@ -694,8 +739,12 @@ export const api = {
     return invoke<number>("move_path_to_trash", { path });
   },
 
-  deletePathPermanently(path: string): Promise<number> {
-    return invoke<number>("delete_path_permanently", { path });
+  preparePermanentDelete(path: string): Promise<PermanentDeleteTicket> {
+    return invoke<PermanentDeleteTicket>("prepare_permanent_delete", { path });
+  },
+
+  deletePathPermanently(path: string, token: string): Promise<number> {
+    return invoke<number>("delete_path_permanently", { path, token });
   },
 
   scanDiskAiModels(): Promise<DiskAiModel[]> {

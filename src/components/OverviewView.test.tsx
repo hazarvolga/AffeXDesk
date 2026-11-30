@@ -41,6 +41,7 @@ const sampleProcesses: DevProcessReport = {
       cwd: "/work/app",
       cmd_preview: "node next start",
       runtime_secs: 5000,
+      start_time: 1700000000,
       is_zombie_candidate: true,
     },
   ],

@@ -56,7 +56,8 @@ fn parse_gh_user(output: &str) -> Option<String> {
         if let Some(pos) = trimmed.find("account ") {
             let rest = &trimmed[pos + "account ".len()..];
             if let Some(user) = rest.split_whitespace().next() {
-                let cleaned = user.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                let cleaned =
+                    user.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
                 if !cleaned.is_empty() {
                     return Some(cleaned.to_string());
                 }
@@ -67,7 +68,8 @@ fn parse_gh_user(output: &str) -> Option<String> {
             if let Some(as_pos) = rest.find(" as ") {
                 let after_as = &rest[as_pos + " as ".len()..];
                 if let Some(user) = after_as.split_whitespace().next() {
-                    let cleaned = user.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                    let cleaned = user
+                        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
                     if !cleaned.is_empty() {
                         return Some(cleaned.to_string());
                     }
@@ -78,14 +80,7 @@ fn parse_gh_user(output: &str) -> Option<String> {
     None
 }
 
-fn extended_path_env() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{current}")
-    } else {
-        current
-    }
-}
+use crate::pathenv::extended_path_env;
 
 pub fn check_git_providers(settings: &HashMap<String, String>) -> GitProviderStatus {
     let (gh_cli_available, gh_authenticated, gh_user) = match Command::new("gh")
@@ -143,10 +138,7 @@ fn parse_github_repos(value: &Value) -> Result<Vec<RemoteRepo>, String> {
         if name.is_empty() {
             continue;
         }
-        let full_name = item["full_name"]
-            .as_str()
-            .unwrap_or(&name)
-            .to_string();
+        let full_name = item["full_name"].as_str().unwrap_or(&name).to_string();
         let clone_url = item["clone_url"].as_str().unwrap_or_default().to_string();
         let html_url = item["html_url"].as_str().unwrap_or_default().to_string();
 
@@ -239,6 +231,7 @@ fn parse_gitlab_repos(value: &Value) -> Result<Vec<RemoteRepo>, String> {
 fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(USER_AGENT)
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
@@ -289,14 +282,13 @@ async fn list_github_repos(settings: &HashMap<String, String>) -> Result<Vec<Rem
         .args(["api", "user/repos?per_page=50&sort=updated"])
         .output()
         .await
-        .map_err(|e| format!("Failed to invoke gh CLI (configure github_token or install gh): {e}"))?;
+        .map_err(|e| {
+            format!("Failed to invoke gh CLI (configure github_token or install gh): {e}")
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "gh api failed: {}",
-            truncate_error(stderr.trim())
-        ));
+        return Err(format!("gh api failed: {}", truncate_error(stderr.trim())));
     }
 
     let payload: Value = serde_json::from_slice(&output.stdout)
@@ -308,15 +300,11 @@ async fn list_gitlab_repos(settings: &HashMap<String, String>) -> Result<Vec<Rem
     let token = non_empty_setting(settings, "gitlab_token")
         .ok_or_else(|| "GitLab token is not configured in settings (gitlab_token)".to_string())?;
     let base_url = normalize_gitlab_url(settings);
-    if !(base_url.starts_with("https://") || base_url.starts_with("http://"))
-        || base_url.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err("Invalid gitlab_url: must start with https:// or http://".to_string());
+    if !crate::settings_policy::is_allowed_gitlab_base(&base_url) {
+        return Err("Invalid gitlab_url: must be an https:// address".to_string());
     }
 
-    let url = format!(
-        "{base_url}/api/v4/projects?membership=true&per_page=50&order_by=updated_at"
-    );
+    let url = format!("{base_url}/api/v4/projects?membership=true&per_page=50&order_by=updated_at");
 
     let client = build_http_client()?;
     let response = client
@@ -576,8 +564,7 @@ pub fn create_local_project(
         ));
     }
 
-    fs::create_dir(&project_dir)
-        .map_err(|e| format!("Failed to create project directory: {e}"))?;
+    fs::create_dir(&project_dir).map_err(|e| format!("Failed to create project directory: {e}"))?;
 
     if let Err(err) = write_template_files(&project_dir, &safe_name, &normalized_template) {
         let _ = fs::remove_dir_all(&project_dir);

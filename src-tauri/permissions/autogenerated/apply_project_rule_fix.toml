@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apply-project-rule-fix"
+description = "Enables the apply_project_rule_fix command without any pre-configured scope."
+commands.allow = ["apply_project_rule_fix"]
+
+[[permission]]
+identifier = "deny-apply-project-rule-fix"
+description = "Denies the apply_project_rule_fix command without any pre-configured scope."
+commands.deny = ["apply_project_rule_fix"]

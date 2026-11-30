@@ -161,4 +161,48 @@ describe("ProjectsView", () => {
       );
     });
   });
+
+  it("keeps the typed URL and the cleanup dialog open when the action fails", async () => {
+    const onSaveProjectUrl = vi.fn().mockRejectedValue(new Error("db locked"));
+    const onCleanCaches = vi.fn().mockRejectedValue(new Error("busy"));
+
+    render(
+      <ProjectsView
+        scanReport={report}
+        uptimeMap={{}}
+        loading={false}
+        checkingUptime={false}
+        filter="all"
+        onFilterChange={vi.fn()}
+        onAddWorkspace={vi.fn()}
+        onRescan={vi.fn()}
+        onCheckAllUptime={vi.fn()}
+        onCleanCaches={onCleanCaches}
+        onSaveProjectUrl={onSaveProjectUrl}
+        onOpenFinder={vi.fn()}
+        onOpenIde={vi.fn()}
+        onOpenUrl={vi.fn()}
+      />
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /clean-lib URL düzenle/i })
+    );
+    fireEvent.change(screen.getByLabelText("clean-lib canlı URL"), {
+      target: { value: "https://typed.example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /URL kaydet/i }));
+    await waitFor(() => expect(onSaveProjectUrl).toHaveBeenCalled());
+    expect(screen.getByLabelText("clean-lib canlı URL")).toHaveValue(
+      "https://typed.example.com"
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Temizle \(1\.5 GB\)/i }));
+    const confirmBtns = screen.getAllByRole("button", {
+      name: /Temizle \(1\.5 GB\)/i,
+    });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
+    await waitFor(() => expect(onCleanCaches).toHaveBeenCalled());
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  });
 });

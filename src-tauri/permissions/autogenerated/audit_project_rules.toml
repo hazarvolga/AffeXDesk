@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-audit-project-rules"
+description = "Enables the audit_project_rules command without any pre-configured scope."
+commands.allow = ["audit_project_rules"]
+
+[[permission]]
+identifier = "deny-audit-project-rules"
+description = "Denies the audit_project_rules command without any pre-configured scope."
+commands.deny = ["audit_project_rules"]

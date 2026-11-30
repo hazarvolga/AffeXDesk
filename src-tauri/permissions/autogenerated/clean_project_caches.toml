@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clean-project-caches"
+description = "Enables the clean_project_caches command without any pre-configured scope."
+commands.allow = ["clean_project_caches"]
+
+[[permission]]
+identifier = "deny-clean-project-caches"
+description = "Denies the clean_project_caches command without any pre-configured scope."
+commands.deny = ["clean_project_caches"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-remote-client"
+description = "Enables the connect_remote_client command without any pre-configured scope."
+commands.allow = ["connect_remote_client"]
+
+[[permission]]
+identifier = "deny-connect-remote-client"
+description = "Denies the connect_remote_client command without any pre-configured scope."
+commands.deny = ["connect_remote_client"]

@@ -12,6 +12,7 @@ use crate::git_providers;
 use crate::knowledge;
 use crate::opener;
 use crate::processes;
+use crate::settings_policy;
 use crate::social_bridge;
 use crate::studio;
 use crate::telemetry;
@@ -22,6 +23,7 @@ pub type WorkspaceRecord = db::Workspace;
 
 pub struct AppState {
     pub db: Database,
+    pub secrets: Box<dyn crate::secrets::SecretStore>,
 }
 
 #[tauri::command]
@@ -44,8 +46,12 @@ pub async fn scan_dev_processes() -> Result<processes::DevProcessReport, String>
 }
 
 #[tauri::command]
-pub fn kill_dev_process(pid: u32, force: Option<bool>) -> Result<(), String> {
-    processes::kill_dev_process(pid, force.unwrap_or(false))
+pub fn kill_dev_process(
+    pid: u32,
+    force: Option<bool>,
+    started_at: Option<u64>,
+) -> Result<processes::KillOutcome, String> {
+    processes::kill_dev_process_checked(pid, force.unwrap_or(false), started_at)
 }
 
 #[tauri::command]
@@ -129,9 +135,19 @@ pub async fn scan_workspaces(
 }
 
 #[tauri::command]
-pub async fn clean_project_caches(paths: Vec<String>) -> Result<workspace::CleanResult, String> {
+pub async fn clean_project_caches(
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<workspace::CleanResult, String> {
+    let roots: Vec<std::path::PathBuf> = state
+        .db
+        .list_workspaces()
+        .map_err(|err| format!("failed to load workspaces: {err}"))?
+        .into_iter()
+        .map(|ws| std::path::PathBuf::from(ws.path))
+        .collect();
     tokio::task::spawn_blocking(move || {
-        let result = workspace::clean_reclaimable_paths(&paths)?;
+        let result = workspace::clean_reclaimable_paths_within(&paths, &roots)?;
         disk_analyzer::invalidate_all_disk_caches();
         cleaner::invalidate_cleaner_cache();
         Ok(result)
@@ -212,23 +228,53 @@ pub fn open_url(url: String) -> Result<(), String> {
 const SECRET_SETTING_KEYS: [&str; 2] = ["github_token", "gitlab_token"];
 const SECRET_MASK_SENTINEL: &str = "__CONFIGURED__";
 
-#[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
-    let pairs = state
-        .db
+/// Settings as the webview may see them: token values are replaced by a mask sentinel.
+fn settings_view(
+    db: &Database,
+    secrets: &dyn crate::secrets::SecretStore,
+) -> Result<HashMap<String, String>, String> {
+    let pairs = db
         .list_settings()
         .map_err(|err| format!("failed to list settings: {err}"))?;
-    let masked = pairs
+    let mut masked: HashMap<String, String> = pairs
         .into_iter()
-        .map(|(k, v)| {
-            if SECRET_SETTING_KEYS.contains(&k.as_str()) && !v.trim().is_empty() {
-                (k, SECRET_MASK_SENTINEL.to_string())
-            } else {
-                (k, v)
-            }
-        })
+        .filter(|(k, _)| !SECRET_SETTING_KEYS.contains(&k.as_str()))
         .collect();
+    for key in crate::secrets::configured_tokens(secrets) {
+        masked.insert(key.to_string(), SECRET_MASK_SENTINEL.to_string());
+    }
     Ok(masked)
+}
+
+/// Validates every value first, then writes: tokens to the keychain, the rest to SQLite.
+fn store_settings(
+    db: &Database,
+    secrets: &dyn crate::secrets::SecretStore,
+    settings: HashMap<String, String>,
+) -> Result<(), String> {
+    // A masked sentinel sent back means "unchanged": keep the stored token.
+    let incoming: HashMap<String, String> = settings
+        .into_iter()
+        .filter(|(key, value)| {
+            !(SECRET_SETTING_KEYS.contains(&key.trim()) && value == SECRET_MASK_SENTINEL)
+        })
+        .map(|(key, value)| (key.trim().to_string(), value))
+        .collect();
+    let validated = settings_policy::sanitize_settings(&incoming)?;
+    for (key, value) in validated {
+        if SECRET_SETTING_KEYS.contains(&key.as_str()) {
+            crate::secrets::save_token(secrets, &key, &value)?;
+            continue;
+        }
+        db.set_setting(&key, &value)
+            .map_err(|err| format!("failed to save setting '{key}': {err}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
+    settings_view(&state.db, state.secrets.as_ref())
 }
 
 #[tauri::command]
@@ -236,21 +282,7 @@ pub fn save_settings(
     settings: HashMap<String, String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    for (key, value) in settings {
-        let trimmed_key = key.trim();
-        if trimmed_key.is_empty() {
-            continue;
-        }
-        // Maskelenmiş sentinel geri gönderildiyse mevcut gerçek token'ı koru
-        if SECRET_SETTING_KEYS.contains(&trimmed_key) && value == SECRET_MASK_SENTINEL {
-            continue;
-        }
-        state
-            .db
-            .set_setting(trimmed_key, &value)
-            .map_err(|err| format!("failed to save setting '{trimmed_key}': {err}"))?;
-    }
-    Ok(())
+    store_settings(&state.db, state.secrets.as_ref(), settings)
 }
 
 fn load_settings_map(state: &State<'_, AppState>) -> Result<HashMap<String, String>, String> {
@@ -258,7 +290,9 @@ fn load_settings_map(state: &State<'_, AppState>) -> Result<HashMap<String, Stri
         .db
         .list_settings()
         .map_err(|err| format!("failed to load settings: {err}"))?;
-    Ok(pairs.into_iter().collect())
+    let mut map: HashMap<String, String> = pairs.into_iter().collect();
+    crate::secrets::overlay_tokens(&mut map, state.secrets.as_ref())?;
+    Ok(map)
 }
 
 #[tauri::command]
@@ -316,9 +350,13 @@ pub async fn create_local_project(
 
 #[tauri::command]
 pub async fn fetch_social_snapshot(
+    trial_settings: Option<HashMap<String, String>>,
     state: State<'_, AppState>,
 ) -> Result<social_bridge::SocialBridgeSnapshot, String> {
-    let settings = load_settings_map(&state)?;
+    let mut settings = load_settings_map(&state)?;
+    if let Some(trial) = trial_settings {
+        settings = settings_policy::with_trial_values(&settings, &trial)?;
+    }
     Ok(social_bridge::fetch_social_snapshot(&settings).await)
 }
 
@@ -360,9 +398,13 @@ pub async fn search_knowledge_hub(
 
 #[tauri::command]
 pub async fn check_ai_status(
+    trial_settings: Option<HashMap<String, String>>,
     state: State<'_, AppState>,
 ) -> Result<ai_copilot::AiStatus, String> {
-    let settings = load_settings_map(&state)?;
+    let mut settings = load_settings_map(&state)?;
+    if let Some(trial) = trial_settings {
+        settings = settings_policy::with_trial_values(&settings, &trial)?;
+    }
     Ok(ai_copilot::check_ai_status(&settings).await)
 }
 
@@ -372,11 +414,7 @@ pub async fn ai_chat(
     state: State<'_, AppState>,
 ) -> Result<ai_copilot::CopilotReply, String> {
     let settings = load_settings_map(&state)?;
-    let workspace_count = state
-        .db
-        .list_workspaces()
-        .map(|ws| ws.len())
-        .unwrap_or(0);
+    let workspace_count = state.db.list_workspaces().map(|ws| ws.len()).unwrap_or(0);
 
     let live_summary = tokio::task::spawn_blocking(move || {
         let metrics = telemetry::collect_system_metrics();
@@ -475,8 +513,19 @@ pub async fn scan_env_hygiene(
 }
 
 #[tauri::command]
-pub async fn activate_focus_mode(mode: String) -> Result<devops::FocusModeResult, String> {
-    tokio::task::spawn_blocking(move || devops::activate_focus_mode(&mode))
+pub async fn preview_focus_mode_render() -> Result<Vec<devops::FocusKillCandidate>, String> {
+    tokio::task::spawn_blocking(devops::preview_focus_mode_render)
+        .await
+        .map_err(|err| format!("focus preview task failed: {err}"))
+}
+
+#[tauri::command]
+pub async fn activate_focus_mode(
+    mode: String,
+    confirmed_pids: Option<Vec<u32>>,
+) -> Result<devops::FocusModeResult, String> {
+    let confirmed = confirmed_pids.unwrap_or_default();
+    tokio::task::spawn_blocking(move || devops::activate_focus_mode(&mode, &confirmed))
         .await
         .map_err(|err| format!("focus mode task failed: {err}"))?
 }
@@ -496,8 +545,8 @@ pub async fn open_full_disk_access_settings() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_cached_disk_breakdown() -> Result<Option<disk_analyzer::CachedDiskBreakdown>, String>
-{
+pub async fn get_cached_disk_breakdown(
+) -> Result<Option<disk_analyzer::CachedDiskBreakdown>, String> {
     tokio::task::spawn_blocking(disk_analyzer::get_cached_disk_breakdown)
         .await
         .map_err(|err| format!("cached disk breakdown task failed: {err}"))
@@ -524,8 +573,17 @@ pub async fn move_path_to_trash(path: String) -> Result<u64, String> {
 }
 
 #[tauri::command]
-pub async fn delete_path_permanently(path: String) -> Result<u64, String> {
-    tokio::task::spawn_blocking(move || disk_analyzer::delete_path_permanently(&path))
+pub async fn prepare_permanent_delete(
+    path: String,
+) -> Result<disk_analyzer::PermanentDeleteTicket, String> {
+    tokio::task::spawn_blocking(move || disk_analyzer::prepare_permanent_delete(&path))
+        .await
+        .map_err(|err| format!("permanent delete preview task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn delete_path_permanently(path: String, token: String) -> Result<u64, String> {
+    tokio::task::spawn_blocking(move || disk_analyzer::delete_path_permanently(&path, &token))
         .await
         .map_err(|err| format!("permanent delete task failed: {err}"))?
 }
@@ -557,7 +615,9 @@ pub async fn scan_system_cleaner() -> Result<cleaner::CleanerScanReport, String>
 }
 
 #[tauri::command]
-pub async fn run_system_cleaner(item_ids: Vec<String>) -> Result<cleaner::CleanerRunReport, String> {
+pub async fn run_system_cleaner(
+    item_ids: Vec<String>,
+) -> Result<cleaner::CleanerRunReport, String> {
     tokio::task::spawn_blocking(move || cleaner::run_system_cleaner(&item_ids))
         .await
         .map_err(|err| format!("system cleaner run failed: {err}"))?
@@ -612,10 +672,7 @@ pub fn delete_client(state: State<'_, AppState>, id: i64) -> Result<bool, String
 }
 
 #[tauri::command]
-pub async fn connect_remote_client(
-    state: State<'_, AppState>,
-    id: i64,
-) -> Result<String, String> {
+pub async fn connect_remote_client(state: State<'_, AppState>, id: i64) -> Result<String, String> {
     let client = state
         .db
         .get_client(id)
@@ -695,6 +752,7 @@ pub fn delete_client_project(state: State<'_, AppState>, id: i64) -> Result<bool
 }
 
 pub const FLOATING_HUD_LABEL: &str = "telemetry-hud";
+pub const FLOATING_HUD_EVENT: &str = "floating-hud-changed";
 
 pub fn open_or_close_floating_hud(app: &tauri::AppHandle, enabled: bool) -> Result<bool, String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -733,7 +791,11 @@ pub fn open_or_close_floating_hud(app: &tauri::AppHandle, enabled: bool) -> Resu
         let scale = monitor.scale_factor();
         let screen_w = monitor.size().width as f64 / scale;
         let x = ((screen_w - hud_width) / 2.0).max(16.0);
-        let y = if cfg!(target_os = "macos") { 34.0 } else { 10.0 };
+        let y = if cfg!(target_os = "macos") {
+            34.0
+        } else {
+            10.0
+        };
         builder = builder.position(x, y);
     }
 
@@ -750,10 +812,14 @@ pub fn set_floating_hud(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<bool, String> {
+    use tauri::Emitter;
     let active = open_or_close_floating_hud(&app, enabled)?;
-    let _ = state
-        .db
-        .set_setting("floating_hud_enabled", if active { "true" } else { "false" });
+    let _ = state.db.set_setting(
+        "floating_hud_enabled",
+        if active { "true" } else { "false" },
+    );
+    // The HUD can be closed from its own window; tell the main window so its button follows.
+    let _ = app.emit(FLOATING_HUD_EVENT, active);
     Ok(active)
 }
 
@@ -841,4 +907,90 @@ pub async fn apply_project_rule_fix(
     })
     .await
     .map_err(|err| format!("project rule fix task failed: {err}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{MemoryStore, SecretStore};
+
+    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn tokens_are_masked_in_the_settings_view_and_never_returned() {
+        let db = Database::open_in_memory().expect("db");
+        let store = MemoryStore::default();
+        store.set("github_token", "ghp_secret").unwrap();
+        db.set_setting("default_ide", "cursor").unwrap();
+
+        let view = settings_view(&db, &store).expect("view");
+
+        assert_eq!(view["github_token"], SECRET_MASK_SENTINEL);
+        assert!(!view.contains_key("gitlab_token"));
+        assert_eq!(view["default_ide"], "cursor");
+        assert!(!view.values().any(|v| v.contains("ghp_secret")));
+    }
+
+    #[test]
+    fn saving_the_mask_sentinel_keeps_the_stored_token() {
+        let db = Database::open_in_memory().expect("db");
+        let store = MemoryStore::default();
+        store.set("github_token", "ghp_secret").unwrap();
+
+        store_settings(
+            &db,
+            &store,
+            map(&[
+                ("github_token", SECRET_MASK_SENTINEL),
+                ("default_ide", "code"),
+            ]),
+        )
+        .expect("save");
+
+        assert_eq!(
+            store.get("github_token").unwrap().as_deref(),
+            Some("ghp_secret")
+        );
+        assert_eq!(
+            db.get_setting("default_ide").unwrap().as_deref(),
+            Some("code")
+        );
+    }
+
+    #[test]
+    fn a_new_token_goes_to_the_keychain_not_the_database() {
+        let db = Database::open_in_memory().expect("db");
+        let store = MemoryStore::default();
+
+        store_settings(&db, &store, map(&[("gitlab_token", "glpat-new")])).expect("save");
+
+        assert_eq!(
+            store.get("gitlab_token").unwrap().as_deref(),
+            Some("glpat-new")
+        );
+        assert_eq!(db.get_setting("gitlab_token").unwrap(), None);
+    }
+
+    #[test]
+    fn an_invalid_value_stops_the_whole_save() {
+        let db = Database::open_in_memory().expect("db");
+        let store = MemoryStore::default();
+
+        let result = store_settings(
+            &db,
+            &store,
+            map(&[
+                ("default_ide", "code"),
+                ("social_mcp_url", "http://evil.example.com"),
+            ]),
+        );
+
+        assert!(result.is_err());
+        assert_eq!(db.get_setting("default_ide").unwrap(), None);
+    }
 }

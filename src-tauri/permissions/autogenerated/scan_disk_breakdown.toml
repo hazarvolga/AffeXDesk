@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-disk-breakdown"
+description = "Enables the scan_disk_breakdown command without any pre-configured scope."
+commands.allow = ["scan_disk_breakdown"]
+
+[[permission]]
+identifier = "deny-scan-disk-breakdown"
+description = "Denies the scan_disk_breakdown command without any pre-configured scope."
+commands.deny = ["scan_disk_breakdown"]

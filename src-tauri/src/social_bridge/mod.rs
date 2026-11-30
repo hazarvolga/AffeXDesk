@@ -64,26 +64,43 @@ fn resolve_token_path(settings: &HashMap<String, String>) -> Option<PathBuf> {
         return Some(PathBuf::from(custom));
     }
 
-    dirs::home_dir().map(|home| home.join(".config").join("sosyal-merkez").join("mcp.token"))
+    default_token_path(
+        dirs::home_dir(),
+        dirs::config_dir(),
+        cfg!(target_os = "windows"),
+    )
+}
+
+/// Sosyal Merkez keeps its token under `~/.config` on macOS and Linux; on Windows the per-user
+/// config directory (`%APPDATA%`) is the equivalent location.
+fn default_token_path(
+    home: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let base = if windows {
+        config_dir.or_else(|| home.map(|h| h.join(".config")))
+    } else {
+        home.map(|h| h.join(".config"))
+    };
+    base.map(|dir| dir.join("sosyal-merkez").join("mcp.token"))
 }
 
 fn read_mcp_token(settings: &HashMap<String, String>) -> Result<String, String> {
-    let path = resolve_token_path(settings)
-        .ok_or_else(|| "Could not determine home directory for Sosyal Merkez MCP token".to_string())?;
+    let path = resolve_token_path(settings).ok_or_else(|| {
+        "Could not determine home directory for Sosyal Merkez MCP token".to_string()
+    })?;
 
     let raw = fs::read_to_string(&path).map_err(|e| {
         format!(
-            "Sosyal Merkez MCP token file could not be read ({}): {e}",
-            path.display()
+            "Sosyal Merkez MCP token file could not be read ({:?})",
+            e.kind()
         )
     })?;
 
     let token = raw.trim().to_string();
     if token.is_empty() {
-        return Err(format!(
-            "Sosyal Merkez MCP token file is empty ({})",
-            path.display()
-        ));
+        return Err("Sosyal Merkez MCP token file is empty".to_string());
     }
 
     Ok(token)
@@ -249,12 +266,10 @@ async fn call_mcp_tool(
 pub async fn fetch_social_snapshot(settings: &HashMap<String, String>) -> SocialBridgeSnapshot {
     let endpoint = resolve_endpoint(settings);
 
-    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
-        || endpoint.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+    if !crate::settings_policy::is_allowed_social_endpoint(&endpoint) {
         return SocialBridgeSnapshot::disconnected(
             endpoint,
-            "Invalid social_mcp_url: must start with http:// or https://".to_string(),
+            "Invalid social_mcp_url: only a loopback http(s) address is allowed".to_string(),
         );
     }
 
@@ -265,6 +280,7 @@ pub async fn fetch_social_snapshot(settings: &HashMap<String, String>) -> Social
 
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(USER_AGENT)
         .build()
     {
@@ -544,5 +560,22 @@ mod tests {
         assert_eq!(snapshot.error, None);
 
         let _ = fs::remove_file(&token_path);
+    }
+
+    #[test]
+    fn default_token_path_follows_the_platform_config_directory() {
+        let home = Some(PathBuf::from("/home/dev"));
+        let appdata = Some(PathBuf::from("C:/Users/dev/AppData/Roaming"));
+        assert_eq!(
+            default_token_path(home.clone(), appdata.clone(), false),
+            Some(PathBuf::from("/home/dev/.config/sosyal-merkez/mcp.token"))
+        );
+        assert_eq!(
+            default_token_path(home, appdata, true),
+            Some(PathBuf::from(
+                "C:/Users/dev/AppData/Roaming/sosyal-merkez/mcp.token"
+            ))
+        );
+        assert_eq!(default_token_path(None, None, false), None);
     }
 }

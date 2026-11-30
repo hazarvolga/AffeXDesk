@@ -1224,11 +1224,18 @@ button {
 }
 
 /* Toast */
-.toast {
+.toast-stack {
   position: fixed;
   right: 24px;
   bottom: 24px;
   z-index: 150;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.toast {
   display: inline-flex;
   align-items: center;
   gap: 10px;

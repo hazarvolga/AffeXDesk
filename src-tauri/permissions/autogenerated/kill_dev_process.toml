@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-kill-dev-process"
+description = "Enables the kill_dev_process command without any pre-configured scope."
+commands.allow = ["kill_dev_process"]
+
+[[permission]]
+identifier = "deny-kill-dev-process"
+description = "Denies the kill_dev_process command without any pre-configured scope."
+commands.deny = ["kill_dev_process"]

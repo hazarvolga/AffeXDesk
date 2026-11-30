@@ -66,7 +66,7 @@ Geliştiriciler ve bağımsız kurucular onlarca yerel repoyu, arkada unutulmuş
   - Canlı Git branch, kirli dosya sayısı, son commit, canlı URL sağlık kontrolü ve **yalnızca güvenli önbellek klasörleri** (`node_modules`, `target`, `.next`, `dist`, `.venv`, `__pycache__`) için tek tık temizlik + her klasör etiketinden doğrudan Finder'da açma.
 - **Görsel Disk Analizi & Akıllı Sistem Temizleyici (`⌘4`)**
   - Çok iş parçacıklı paralel disk taraması, etkileşimli SVG kategori grafiği, alt klasör gezgini, Hızlı Kazançlar ve macOS Tam Disk Modu.
-  - **Akıllı Sistem Temizleyici:** Docker Build Cache, kullanılmayan imajlar, `pnpm store prune`, `npm`, `pip`, `uv`, `brew cleanup --prune=all -s`, Xcode DerivedData, eski güncelleyici kalıntıları, Playwright tarayıcıları ve tarayıcı önbellekleri için kalem bazlı boyut raporu ve Docker konteyner/volume çakışma kilidi.
+  - **Akıllı Sistem Temizleyici:** Docker Build Cache, kullanılmayan imajlar, `pnpm store prune`, `npm`, `pip`, `uv`, `brew cleanup --prune=all -s`, Xcode DerivedData, eski güncelleyici kalıntıları, Playwright tarayıcıları ve tarayıcı önbellekleri için kalem bazlı boyut raporu ve Docker kilidi: durmuş konteynerler temizlendiyse volume temizliği yapılmaz.
   - **Yerel AI Model Yöneticisi:** HuggingFace, MLX-Serve ve LM Studio ağırlıklarını tarar; `Aktif`, `Kullanılmıyor` ve `Yarım Kalıntı` olarak sınıflandırır, 2 aşamalı kalıcı silme onayı sunar.
 - **Müşteriler & Sunucusuz Uzak Destek (`⌘5`)**
   - Yerel SQLite CRM (`clients` & `client_projects`, `ON DELETE CASCADE`) ve çalışma alanı projeleriyle çift yönlü senkronizasyon.
@@ -85,8 +85,56 @@ Geliştiriciler ve bağımsız kurucular onlarca yerel repoyu, arkada unutulmuş
 - **Korumalı Yol Kilidi:** İşletim sistemi kök dizinleri, kullanıcı ana klasörleri (`Desktop`, `Documents`, `Library`, `dev`, `.ssh`, `.gnupg`, `com.docker.docker`, `/opt/homebrew`), symlink'ler ve `.git` klasörleri silme işlemlerinden donanımsal olarak korunur.
 - **Allowlist Proje Temizliği:** Proje kartlarındaki temizleme yalnızca yeniden üretilebilir derleme/bağımlılık klasörlerini (`node_modules`, `target`, `.next`, `dist`, `.turbo`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`) hedefler.
 - **2 Aşamalı Kalıcı Silme:** Geri alınamaz silme işlemleri her adımda "Vazgeç" butonuna odaklanan iki aşamalı onay penceresi gerektirir.
-- **Sertleştirilmiş Yerel SQLite:** WAL modu, sürüm takipli migrasyonlar (`PRAGMA user_version`) ve migrasyon öncesi otomatik yedek, Unix `0600` dosya izinleri ve maskelenmiş token aktarımı (`__CONFIGURED__`).
-- **Sıkı CSP:** [tauri.conf.json](./src-tauri/tauri.conf.json) içinde yapılandırılmış sıkı İçerik Güvenlik Politikası.
+- **Kapsamlı Temizlik ve Silme:** Proje önbellek temizliği yalnızca kayıtlı çalışma alanlarındaki gerçek projelerin içinde çalışır. Kalıcı silme, tam bu yola bağlı tek kullanımlık bir bilet ister, Git deposu köklerini reddeder ve korumalı yolları büyük/küçük harfe duyarsız karşılaştırır.
+- **Öldürmeden Önce Onay:** Odak Modu (Render) önce süreçleri listeler ve yalnızca onayladığınız PID'leri sonlandırır. Süreç kapatılırken başlangıç zamanı yeniden doğrulanır; yeniden kullanılmış bir PID'ye sinyal gitmez.
+- **Doğrulanan Ayarlar:** Web arayüzüne güvenilmez. `save_settings` yalnızca bilinen anahtarları kabul eder: IDE adı izin listesinden gelir, Sosyal Merkez ve AI adresleri loopback olmalıdır (uzak AI açık onay ister), GitLab `https` olmalıdır, yönlendirmeler izlenmez.
+- **Token'lar İşletim Sistemi Anahtarlığında:** GitHub ve GitLab token'ları SQLite'ta değil, macOS Anahtar Zinciri, Windows Kimlik Bilgisi Yöneticisi veya Linux Secret Service içinde durur. Eski SQLite değerleri ilk açılışta taşınır. Arayüz yalnızca `__CONFIGURED__` görür.
+- **Pencere Başına Yetki:** Yüzen HUD penceresi yalnızca `get_system_metrics`, `focus_main_window` ve `set_floating_hud` komutlarını çağırabilir.
+- **Sertleştirilmiş Yerel SQLite:** WAL modu, sürümlü şema (`PRAGMA user_version`; daha yeni sürümün veritabanı açılmaz), migrasyon öncesi tutarlı yedek, veritabanı ve `-wal`/`-shm` dosyalarında `0600` izin.
+- **Güvenli `git` ve Uptime:** Depo incelemesi fsmonitor ve hook kapalı `git` ile yapılır. Uptime kontrolü localhost ve özel ağ adreslerini, yönlendirmeden sonra dahil, reddeder.
+- **Sıkı CSP:** Uzak görsel yok, `base-uri`, `form-action` ve `object-src` `'none'`; bkz. [tauri.conf.json](./src-tauri/tauri.conf.json).
+
+---
+
+## Platform Desteği
+
+| Özellik | macOS | Linux | Windows |
+| :--- | :---: | :---: | :---: |
+| Telemetri, süreç taraması, projeler, müşteriler, Git, ayarlar | ✅ | ✅ | ✅ |
+| Disk analizi | ✅ | ✅ | ✅ |
+| Tam Disk Modu (Full Disk Access) | ✅ | ❌ | ❌ |
+| Akıllı Sistem Temizleyici | ✅ tüm kalemler | ⚠️ yalnızca ortak kalemler | ⚠️ yalnızca ortak kalemler |
+| Edge Equalizer (sistem sesi algılama) | ✅ | ✅ | ❌ |
+| Nazik süreç kapatma (SIGTERM) | ✅ | ✅ | ⚠️ zorla sonlandırmaya düşer ve bunu söyler |
+| İmzalı kurulum paketi | ❌ henüz yok | ❌ henüz yok | ❌ henüz yok |
+
+Yalnızca macOS'ta çalışan özellikler arayüzde işaretlenir, sessizce boş kalmaz. Sürüm paketleri **imzasızdır**: macOS Gatekeeper ve Windows SmartScreen uyarı verir.
+
+## Ağ Çağrıları
+
+AffeXAI'ye veya herhangi bir analitik servise hiçbir şey gönderilmez. Uygulama yalnızca şunlarla konuşur:
+
+| Hedef | Ne zaman | Not |
+| :--- | :--- | :--- |
+| `127.0.0.1:49157` (Sosyal Merkez MCP) | Sosyal köprü açıkken | Yalnızca loopback; token `~/.config/sosyal-merkez/mcp.token` dosyasından (Windows'ta `%APPDATA%`) okunur |
+| AI sunucunuz (varsayılan `127.0.0.1:11234`) | AI çekmecesi / test | "Uzak AI'a izin ver" işaretlenmedikçe yalnızca loopback |
+| `gh` CLI üzerinden GitHub | Git görünümü | `gh` oturumunuzu kullanır |
+| GitLab'ınız (yalnızca `https`) | Git görünümü | Token OS anahtarlığından |
+| Projelerin canlı URL'leri | Uptime kontrolü | Yalnızca genel adresler |
+| Girdiğiniz klon adresleri | Klonlama | `git clone`, `https` veya SSH (`git@`) |
+
+## İsteğe Bağlı Modüller
+
+Bunların hepsi **Ayarlar**'dan açılana kadar kapalıdır:
+
+- **Sosyal Merkez köprüsü:** Yerel Sosyal Merkez MCP sunucunuzun salt okunur panosu.
+- **Edge Equalizer:** Sistem sesine tepki verir. macOS'ta şarkı adı için Spotify veya Müzik'e sorar (Otomasyon izni); "Canlı Ritim" modu mikrofonu kullanır. Ses bellekte analiz edilir, kaydedilmez.
+- **Arcade (Card Invaders):** Kenar çubuğu alt bilgisinde gizli mini oyun kısayolu.
+- **Uzak AI sunucusu:** Bu bilgisayarın dışındaki bir AI adresine izin verir; sohbet içeriği oraya gider.
+
+## Bilgi Bankası Veri Sözleşmesi
+
+**Ayarlar → Bilgi bankası klasörü** alanını, içinde `exports/INDEX.md` bulunan bir dizine yönlendirin. İsteğe bağlı olarak `exports/_index/datasets/*.md` kartları ve `exports/_index/search_hub.py` bulunabilir. Arama, varsa betiği çalıştırır; yoksa kartlar üzerinde yerleşik metin aramasına döner.
 
 ---
 
@@ -126,14 +174,15 @@ npm run tauri build
 ### Doğrulama ve Test Paketi
 
 ```bash
-# TypeScript ve React bileşen testleri (Vitest)
+# TypeScript ve React bileşen testleri (Vitest, 28 test)
 npx tsc --noEmit
-CI=true npm test
+npx vitest run
 
-# Rust statik analiz ve birim testleri (53 test)
+# Rust biçim, statik analiz ve testler (114 birim + 4 yetki testi)
 cd src-tauri
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ```
 
 ---

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-devops-rules-config"
+description = "Enables the save_devops_rules_config command without any pre-configured scope."
+commands.allow = ["save_devops_rules_config"]
+
+[[permission]]
+identifier = "deny-save-devops-rules-config"
+description = "Denies the save_devops_rules_config command without any pre-configured scope."
+commands.deny = ["save_devops_rules_config"]

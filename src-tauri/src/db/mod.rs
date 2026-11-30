@@ -81,6 +81,37 @@ pub struct ClientProjectInput {
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 1;
 
+/// `VACUUM INTO` reads through the WAL, so a plain file copy's missing-rows problem is avoided.
+fn backup_connection(conn: &Connection, dest: &Path) -> Result<()> {
+    let _ = std::fs::remove_file(dest);
+    let quoted = dest.to_string_lossy().replace('\'', "''");
+    conn.execute_batch(&format!("VACUUM INTO '{quoted}';"))?;
+    restrict_file(dest);
+    Ok(())
+}
+
+fn restrict_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Restricts the database and its `-wal` / `-shm` side files to the current user.
+fn restrict_db_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = std::path::PathBuf::from(name);
+        if file.exists() {
+            restrict_file(&file);
+        }
+    }
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -103,29 +134,49 @@ impl Database {
             }
         }
 
-        // Mevcut DB sürümü daha eskiyse migrasyon öncesi otomatik yedek al
+        // Dosya veri yazılmadan önce yalnızca kullanıcıya açık (0600) olarak oluşturulur.
         let existed = path_ref.exists();
+        #[cfg(unix)]
+        if !existed {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path_ref);
+        }
+
         let conn = Connection::open(path_ref)?;
         if existed {
             let ver: i64 = conn
                 .query_row("PRAGMA user_version;", [], |row| row.get(0))
                 .unwrap_or(0);
+            if ver > CURRENT_SCHEMA_VERSION {
+                // Daha yeni bir sürümün şemasını bozmamak için açma ve sürümü düşürme.
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA),
+                    Some(format!(
+                        "database_schema_newer:{ver}>{CURRENT_SCHEMA_VERSION}"
+                    )),
+                ));
+            }
+            // Migrasyon öncesi yedek; WAL içindeki satırlar da dahil olacak şekilde alınır.
             if ver > 0 && ver < CURRENT_SCHEMA_VERSION {
                 let bak = path_ref.with_extension(format!("db.bak.v{ver}"));
-                let _ = std::fs::copy(path_ref, bak);
+                let _ = backup_connection(&conn, &bak);
             }
         }
 
         let db = Self::init(conn)?;
-
-        // Unix sistemlerde veritabanı dosyasını yalnızca kullanıcıya okunabilir/yazılabilir (0600) yap
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path_ref, std::fs::Permissions::from_mode(0o600));
-        }
+        restrict_db_files(path_ref);
 
         Ok(db)
+    }
+
+    /// Writes a consistent copy of the database (including WAL content) to `dest`.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let conn = self.lock_conn()?;
+        backup_connection(&conn, dest)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -229,9 +280,8 @@ impl Database {
 
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, path, label, created_at FROM workspaces ORDER BY id ASC",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT id, path, label, created_at FROM workspaces ORDER BY id ASC")?;
         let rows = stmt.query_map([], |row| {
             Ok(Workspace {
                 id: row.get(0)?,
@@ -613,7 +663,10 @@ mod tests {
 
         {
             let db = Database::open(&db_path).expect("open file-backed db");
-            assert_eq!(db.journal_mode().expect("read journal_mode").to_lowercase(), "wal");
+            assert_eq!(
+                db.journal_mode().expect("read journal_mode").to_lowercase(),
+                "wal"
+            );
             assert_eq!(db.busy_timeout().expect("read busy_timeout"), 5000);
         }
 
@@ -645,7 +698,9 @@ mod tests {
         assert_eq!(fetched, Some(ws1.clone()));
 
         assert!(db.remove_workspace(ws1.id).expect("remove workspace"));
-        assert!(!db.remove_workspace(ws1.id).expect("remove missing workspace"));
+        assert!(!db
+            .remove_workspace(ws1.id)
+            .expect("remove missing workspace"));
         assert_eq!(db.get_workspace(ws1.id).expect("get deleted"), None);
         assert_eq!(db.list_workspaces().expect("list after delete").len(), 1);
     }
@@ -864,14 +919,20 @@ mod tests {
         assert!(!db
             .delete_client_project(proj_a2.id)
             .expect("delete missing proj_a2"));
-        assert_eq!(db.list_client_projects().expect("list after delete").len(), 2);
+        assert_eq!(
+            db.list_client_projects().expect("list after delete").len(),
+            2
+        );
 
         // 4. ON DELETE CASCADE: deleting client_a removes proj_a1, leaves proj_b1 intact
         assert!(db.delete_client(client_a.id).expect("delete client_a"));
         assert!(!db
             .delete_client(client_a.id)
             .expect("delete missing client_a"));
-        assert_eq!(db.get_client(client_a.id).expect("get deleted client_a"), None);
+        assert_eq!(
+            db.get_client(client_a.id).expect("get deleted client_a"),
+            None
+        );
 
         let remaining_projects = db
             .list_client_projects()
@@ -879,5 +940,71 @@ mod tests {
         assert_eq!(remaining_projects.len(), 1);
         assert_eq!(remaining_projects[0].id, proj_b1.id);
         assert_eq!(remaining_projects[0].client_id, client_b.id);
+    }
+
+    fn scratch_db_path(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "affexdesk_db_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir.join("affexdesk.db")
+    }
+
+    #[test]
+    fn open_refuses_a_database_written_by_a_newer_version() {
+        let path = scratch_db_path("newer");
+        {
+            let conn = Connection::open(&path).expect("create");
+            conn.execute_batch(&format!(
+                "PRAGMA user_version = {};",
+                CURRENT_SCHEMA_VERSION + 1
+            ))
+            .expect("set version");
+        }
+        assert!(Database::open(&path).is_err());
+        let conn = Connection::open(&path).expect("reopen");
+        let ver: i64 = conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(
+            ver,
+            CURRENT_SCHEMA_VERSION + 1,
+            "version must not be lowered"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_and_wal_files_are_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = scratch_db_path("perms");
+        let db = Database::open(&path).expect("open");
+        db.set_setting("theme", "dark").expect("write");
+        for suffix in ["", "-wal", "-shm"] {
+            let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            if file.exists() {
+                let mode = std::fs::metadata(&file).expect("meta").permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{} must be 0600", file.display());
+            }
+        }
+    }
+
+    #[test]
+    fn backup_contains_rows_that_still_live_in_the_wal() {
+        let path = scratch_db_path("backup");
+        let db = Database::open(&path).expect("open");
+        db.set_setting("theme", "dark").expect("write");
+        let backup = path.with_extension("db.bak.test");
+        db.backup_to(&backup).expect("backup");
+        let copy = Database::open(&backup).expect("open backup");
+        assert_eq!(
+            copy.get_setting("theme").expect("read").as_deref(),
+            Some("dark")
+        );
     }
 }

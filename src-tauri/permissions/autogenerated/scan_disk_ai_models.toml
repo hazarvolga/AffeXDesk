@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-disk-ai-models"
+description = "Enables the scan_disk_ai_models command without any pre-configured scope."
+commands.allow = ["scan_disk_ai_models"]
+
+[[permission]]
+identifier = "deny-scan-disk-ai-models"
+description = "Denies the scan_disk_ai_models command without any pre-configured scope."
+commands.deny = ["scan_disk_ai_models"]

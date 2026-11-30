@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import gsap from "gsap";
 import {
   BookOpen,
@@ -54,9 +60,14 @@ import { StudioDevOpsView } from "./components/StudioDevOpsView";
 import { SettingsView } from "./components/SettingsView";
 import { AiDrawer } from "./components/AiDrawer";
 import { BootSplash } from "./components/BootSplash";
+import { listen } from "@tauri-apps/api/event";
+import { createRequestGate } from "./lib/requestGate";
 import { EdgeEqualizer } from "./components/EdgeEqualizer";
 import { ArcadeOverlay } from "./components/ArcadeOverlay";
 import { useI18n } from "./lib/i18n";
+
+const MAX_TOASTS = 4;
+const TOAST_LIFETIME_MS = 4500;
 
 interface ToastMessage {
   id: number;
@@ -70,7 +81,12 @@ const NAV_ITEMS: Array<{
   shortcut: string;
   icon: typeof LayoutDashboard;
 }> = [
-  { id: "overview", labelKey: "nav.overview", shortcut: "1", icon: LayoutDashboard },
+  {
+    id: "overview",
+    labelKey: "nav.overview",
+    shortcut: "1",
+    icon: LayoutDashboard,
+  },
   { id: "processes", labelKey: "nav.processes", shortcut: "2", icon: Cpu },
   { id: "projects", labelKey: "nav.projects", shortcut: "3", icon: FolderGit2 },
   { id: "disk", labelKey: "nav.disk", shortcut: "4", icon: HardDrive },
@@ -90,7 +106,8 @@ export default function App() {
   const { lang, setLang, t } = useI18n();
   const [bootStage, setBootStage] = useState<"splash" | "entering" | "ready">(
     () => {
-      const mode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE;
+      const mode = (import.meta as unknown as { env?: { MODE?: string } }).env
+        ?.MODE;
       if (mode === "test") return "ready";
       if (
         typeof window !== "undefined" &&
@@ -99,14 +116,14 @@ export default function App() {
         return "ready";
       }
       return "splash";
-    }
+    },
   );
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
   const [processFilter, setProcessFilter] = useState<ProcessFilter>("all");
   const [projectFilter, setProjectFilter] = useState<ProjectFilter>("all");
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [floatingHudOpen, setFloatingHudOpen] = useState(false);
-  const [eqMode, setEqMode] = useState<"auto" | "live" | "off">("auto");
+  const [eqMode, setEqMode] = useState<"auto" | "live" | "off">("off");
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioTrack, setAudioTrack] = useState<string | null>(null);
   const [arcadeOpen, setArcadeOpen] = useState(false);
@@ -115,9 +132,13 @@ export default function App() {
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [processes, setProcesses] = useState<DevProcessReport | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
-  const [scanReport, setScanReport] = useState<WorkspaceScanReport | null>(null);
+  const [scanReport, setScanReport] = useState<WorkspaceScanReport | null>(
+    null,
+  );
   const [clients, setClients] = useState<ClientRecord[]>([]);
-  const [clientProjects, setClientProjects] = useState<ClientProjectRecord[]>([]);
+  const [clientProjects, setClientProjects] = useState<ClientProjectRecord[]>(
+    [],
+  );
   const [uptimeMap, setUptimeMap] = useState<Record<string, UptimeResult>>({});
   const [socialSnapshot, setSocialSnapshot] =
     useState<SocialBridgeSnapshot | null>(null);
@@ -130,48 +151,64 @@ export default function App() {
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [checkingUptime, setCheckingUptime] = useState(false);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(0);
 
-  const showToast = useCallback(
-    (tone: ToastMessage["tone"], text: string) => {
-      toastCounter.current += 1;
-      setToast({ id: toastCounter.current, tone, text });
-    },
-    []
-  );
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4500);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
-  const refreshTelemetry = useCallback(async () => {
-    setLoadingTelemetry(true);
-    try {
-      const [metricsRes, procRes] = await Promise.allSettled([
-        api.getSystemMetrics(),
-        api.scanDevProcesses(),
-      ]);
-      if (metricsRes.status === "fulfilled") setMetrics(metricsRes.value);
-      if (procRes.status === "fulfilled") setProcesses(procRes.value);
-    } finally {
-      setLoadingTelemetry(false);
-    }
+  const showToast = useCallback((tone: ToastMessage["tone"], text: string) => {
+    toastCounter.current += 1;
+    const id = toastCounter.current;
+    // A queue, not a single slot: a later message must not hide an earlier error.
+    setToasts((prev) => [...prev.slice(-(MAX_TOASTS - 1)), { id, tone, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, TOAST_LIFETIME_MS);
   }, []);
 
+  const automationWarned = useRef(false);
+  const telemetryGate = useRef(createRequestGate());
+  const workspacesGate = useRef(createRequestGate());
+
+  // Polls pass `poll: true` and are skipped while a request is running; explicit refreshes
+  // (after an action) supersede it. Only the newest request's result is applied.
+  const refreshTelemetry = useCallback(
+    async (options?: { poll?: boolean }) => {
+      const ticket = telemetryGate.current.start({ force: !options?.poll });
+      if (ticket === null) return;
+      setLoadingTelemetry(true);
+      try {
+        const [metricsRes, procRes] = await Promise.allSettled([
+          api.getSystemMetrics(),
+          api.scanDevProcesses(),
+        ]);
+        if (!telemetryGate.current.isCurrent(ticket)) return;
+        if (metricsRes.status === "fulfilled") setMetrics(metricsRes.value);
+        if (procRes.status === "fulfilled") setProcesses(procRes.value);
+      } finally {
+        if (telemetryGate.current.isCurrent(ticket)) {
+          setLoadingTelemetry(false);
+        }
+        telemetryGate.current.finish(ticket);
+      }
+    },
+    [],
+  );
+
   const refreshWorkspacesAndProjects = useCallback(async () => {
+    const ticket = workspacesGate.current.start({ force: true }) as number;
     setLoadingProjects(true);
     try {
       const [wsRes, scanRes] = await Promise.allSettled([
         api.listWorkspaces(),
         api.scanWorkspaces(),
       ]);
+      if (!workspacesGate.current.isCurrent(ticket)) return;
       if (wsRes.status === "fulfilled") setWorkspaces(wsRes.value);
       if (scanRes.status === "fulfilled") setScanReport(scanRes.value);
     } finally {
-      setLoadingProjects(false);
+      if (workspacesGate.current.isCurrent(ticket)) {
+        setLoadingProjects(false);
+      }
+      workspacesGate.current.finish(ticket);
     }
   }, []);
 
@@ -192,18 +229,18 @@ export default function App() {
     async (
       project: ProjectInfo,
       clientId: number | null,
-      clientNameHint?: string
+      clientNameHint?: string,
     ) => {
       try {
         const existing = clientProjects.find(
-          (cp) => cp.local_path && cp.local_path === project.path
+          (cp) => cp.local_path && cp.local_path === project.path,
         );
         if (clientId === null) {
           if (existing) {
             await api.deleteClientProject(existing.id);
             showToast(
               "info",
-              `${project.name} müşteri bağlantısından çıkarıldı.`
+              `${project.name} müşteri bağlantısından çıkarıldı.`,
             );
           }
         } else {
@@ -216,7 +253,7 @@ export default function App() {
             progress_pct:
               existing !== undefined
                 ? existing.progress_pct
-                : project.progress_pct ?? 20,
+                : (project.progress_pct ?? 20),
             due_date: existing?.due_date || "",
             local_path: project.path,
             live_url: existing?.live_url || project.live_url || "",
@@ -228,7 +265,7 @@ export default function App() {
             "Müşteri";
           showToast(
             "success",
-            `${project.name} → ${clientName} müşterisine bağlandı.`
+            `${project.name} → ${clientName} müşterisine bağlandı.`,
           );
         }
         await refreshClientsAndProjects();
@@ -236,7 +273,7 @@ export default function App() {
         showToast("error", `Müşteri atanamadı: ${String(err)}`);
       }
     },
-    [clientProjects, clients, refreshClientsAndProjects, showToast]
+    [clientProjects, clients, refreshClientsAndProjects, showToast],
   );
 
   const handleConnectRemoteClient = useCallback(
@@ -244,7 +281,7 @@ export default function App() {
       if (!client.remote_id.trim()) {
         showToast(
           "info",
-          `${client.name} için henüz Uzak Bağlantı ID tanımlanmamış.`
+          `${client.name} için henüz Uzak Bağlantı ID tanımlanmamış.`,
         );
         return;
       }
@@ -256,7 +293,7 @@ export default function App() {
         showToast("error", String(err));
       }
     },
-    [refreshClientsAndProjects, showToast]
+    [refreshClientsAndProjects, showToast],
   );
 
   const refreshSocialSnapshot = useCallback(async () => {
@@ -308,12 +345,23 @@ export default function App() {
   useEffect(() => {
     const secs = Math.max(
       3,
-      Number.parseInt(settings.refresh_interval_secs || "5", 10) || 5
+      Number.parseInt(settings.refresh_interval_secs || "5", 10) || 5,
     );
     const id = window.setInterval(() => {
-      void refreshTelemetry();
+      // A hidden or minimised window has no one looking at the numbers.
+      if (document.visibilityState === "hidden") return;
+      void refreshTelemetry({ poll: true });
     }, secs * 1000);
-    return () => window.clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshTelemetry({ poll: true });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [settings.refresh_interval_secs, refreshTelemetry]);
 
   // Meta/Alt + 1..8 ve Meta/Ctrl + K klavye kısayolları
@@ -362,13 +410,16 @@ export default function App() {
   const handleNavigate = useCallback(
     (
       tab: NavTab,
-      options?: { processFilter?: ProcessFilter; projectFilter?: ProjectFilter }
+      options?: {
+        processFilter?: ProcessFilter;
+        projectFilter?: ProjectFilter;
+      },
     ) => {
       if (options?.processFilter) setProcessFilter(options.processFilter);
       if (options?.projectFilter) setProjectFilter(options.projectFilter);
       setActiveTab(tab);
     },
-    []
+    [],
   );
 
   const handleAddWorkspace = useCallback(async () => {
@@ -393,23 +444,29 @@ export default function App() {
         showToast("error", `Klasör kaldırılamadı: ${String(err)}`);
       }
     },
-    [refreshWorkspacesAndProjects, showToast]
+    [refreshWorkspacesAndProjects, showToast],
   );
 
   const handleKillProcess = useCallback(
     async (pid: number, force: boolean) => {
       try {
-        await api.killDevProcess({ pid, force });
+        const startedAt = processes?.processes.find(
+          (p) => p.pid === pid,
+        )?.start_time;
+        const outcome = await api.killDevProcess({ pid, force, startedAt });
         showToast(
-          "success",
-          `PID ${pid} ${force ? "zorla sonlandırıldı" : "kapatıldı"}.`
+          outcome === "killed_instead_of_closed" ? "info" : "success",
+          outcome === "killed_instead_of_closed"
+            ? `PID ${pid}: bu platform nazik kapatmayı desteklemiyor, süreç zorla sonlandırıldı.`
+            : `PID ${pid} ${force ? "zorla sonlandırıldı" : "kapatıldı"}.`,
         );
         await refreshTelemetry();
       } catch (err) {
         showToast("error", `Süreç kapatılamadı (PID ${pid}): ${String(err)}`);
+        throw err;
       }
     },
-    [refreshTelemetry, showToast]
+    [processes, refreshTelemetry, showToast],
   );
 
   const handleCleanCaches = useCallback(
@@ -421,27 +478,25 @@ export default function App() {
             "error",
             `${projectName}: ${formatBytes(res.freed_bytes)} temizlendi, ${
               res.errors.length
-            } hata oluştu.`
+            } hata oluştu.`,
           );
         } else {
           showToast(
             "success",
             `${projectName}: ${res.cleaned_count} klasör silindi, ${formatBytes(
-              res.freed_bytes
-            )} geri kazanıldı.`
+              res.freed_bytes,
+            )} geri kazanıldı.`,
           );
         }
         clearDiskAnalyzerCache();
         clearSmartCleanerUiCache();
-        await Promise.all([
-          refreshWorkspacesAndProjects(),
-          refreshTelemetry(),
-        ]);
+        await Promise.all([refreshWorkspacesAndProjects(), refreshTelemetry()]);
       } catch (err) {
         showToast("error", `Temizlik başarısız: ${String(err)}`);
+        throw err;
       }
     },
-    [refreshWorkspacesAndProjects, refreshTelemetry, showToast]
+    [refreshWorkspacesAndProjects, refreshTelemetry, showToast],
   );
 
   const handleSaveProjectUrl = useCallback(
@@ -452,9 +507,10 @@ export default function App() {
         await refreshWorkspacesAndProjects();
       } catch (err) {
         showToast("error", `URL kaydedilemedi: ${String(err)}`);
+        throw err;
       }
     },
-    [refreshWorkspacesAndProjects, showToast]
+    [refreshWorkspacesAndProjects, showToast],
   );
 
   const handleCheckAllUptime = useCallback(async () => {
@@ -478,7 +534,7 @@ export default function App() {
       const downCount = results.filter((r) => r.state !== "online").length;
       showToast(
         downCount > 0 ? "error" : "success",
-        `${results.length} site kontrol edildi (${downCount} sorunlu).`
+        `${results.length} site kontrol edildi (${downCount} sorunlu).`,
       );
     } catch (err) {
       showToast("error", `Uptime kontrolü başarısız: ${String(err)}`);
@@ -500,7 +556,7 @@ export default function App() {
         showToast("error", `Ayarlar kaydedilemedi: ${String(err)}`);
       }
     },
-    [refreshSocialSnapshot, showToast]
+    [refreshSocialSnapshot, showToast],
   );
 
   const handleOpenFinder = useCallback(
@@ -511,7 +567,7 @@ export default function App() {
         showToast("error", `Dosya yöneticisi açılamadı: ${String(err)}`);
       }
     },
-    [showToast]
+    [showToast],
   );
 
   const handleOpenIde = useCallback(
@@ -522,7 +578,7 @@ export default function App() {
         showToast("error", `IDE açılamadı: ${String(err)}`);
       }
     },
-    [settings.default_ide, showToast]
+    [settings.default_ide, showToast],
   );
 
   const handleOpenUrl = useCallback(
@@ -533,15 +589,15 @@ export default function App() {
         showToast("error", `URL açılamadı: ${String(err)}`);
       }
     },
-    [showToast]
+    [showToast],
   );
 
   const processBadge =
     processes && processes.zombie_count > 0
       ? { count: processes.zombie_count, tone: "danger" as const }
       : processes && processes.processes.length > 0
-      ? { count: processes.processes.length, tone: "neutral" as const }
-      : null;
+        ? { count: processes.processes.length, tone: "neutral" as const }
+        : null;
 
   const projectBadge =
     scanReport && scanReport.total_projects > 0
@@ -561,7 +617,7 @@ export default function App() {
         "info",
         active
           ? "Üst telemetri bandı masaüstüne sabitlendi (sürükleyerek taşıyabilirsiniz)."
-          : "Üst telemetri bandı kapatıldı."
+          : "Üst telemetri bandı kapatıldı.",
       );
     } catch (err) {
       showToast("error", `Üst bant değiştirilemedi: ${String(err)}`);
@@ -569,7 +625,8 @@ export default function App() {
   }, [floatingHudOpen, showToast]);
 
   useEffect(() => {
-    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE;
+    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env
+      ?.MODE;
     if (mode === "test") return;
     void api
       .getFloatingHudStatus()
@@ -577,22 +634,62 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Edge Equalizer and Arcade are opt-in: they need audio detection / hidden game UI.
+  useEffect(() => {
+    setEqMode(settings.module_equalizer === "true" ? "auto" : "off");
+  }, [settings.module_equalizer]);
+
+  // The HUD can be closed from its own window or by the OS; follow it.
+  useEffect(() => {
+    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env
+      ?.MODE;
+    if (mode === "test") return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen<boolean>("floating-hud-changed", (event) => {
+      setFloatingHudOpen(Boolean(event.payload));
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   // Poll macOS/Linux system audio playback (zero microphone permission) for Edge Equalizer
   useEffect(() => {
-    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE;
+    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env
+      ?.MODE;
     if (mode === "test" || eqMode === "off") {
       setAudioPlaying(false);
       return;
     }
     let alive = true;
+    let running = false;
     const check = async () => {
+      // A slow player query (e.g. waiting on a permission prompt) must not stack up.
+      if (running) return;
+      running = true;
       try {
         const st = await api.getAudioPlaybackStatus();
         if (!alive) return;
         setAudioPlaying(Boolean(st?.playing));
         setAudioTrack(st?.track ?? null);
+        if (st?.error === "automation_denied" && !automationWarned.current) {
+          automationWarned.current = true;
+          showToast(
+            "info",
+            "Spotify/Music şarkı adı için Otomasyon izni gerekiyor (Sistem Ayarları > Gizlilik > Otomasyon). İzin verilmezse yalnızca ses çaldığı algılanır.",
+          );
+        }
       } catch {
         // yoksay
+      } finally {
+        running = false;
       }
     };
     void check();
@@ -603,7 +700,7 @@ export default function App() {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [eqMode]);
+  }, [eqMode, showToast]);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -617,15 +714,23 @@ export default function App() {
 
   // GSAP orchestrated shell entrance right after WebGL warp-dive completes
   useLayoutEffect(() => {
-    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE;
-    if (mode === "test" || bootStage !== "entering" || !shellRef.current) return;
+    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env
+      ?.MODE;
+    if (mode === "test" || bootStage !== "entering" || !shellRef.current)
+      return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     const ctx = gsap.context(() => {
       gsap.fromTo(
         ".sidebar",
         { x: -24, opacity: 0 },
-        { x: 0, opacity: 1, duration: 0.52, ease: "power3.out", clearProps: "transform,opacity" }
+        {
+          x: 0,
+          opacity: 1,
+          duration: 0.52,
+          ease: "power3.out",
+          clearProps: "transform,opacity",
+        },
       );
       gsap.fromTo(
         ".sidebar .nav-item",
@@ -638,12 +743,19 @@ export default function App() {
           delay: 0.08,
           ease: "power3.out",
           clearProps: "transform,opacity",
-        }
+        },
       );
       gsap.fromTo(
         ".telemetry-ribbon",
         { y: -14, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.44, delay: 0.1, ease: "power3.out", clearProps: "transform,opacity" }
+        {
+          y: 0,
+          opacity: 1,
+          duration: 0.44,
+          delay: 0.1,
+          ease: "power3.out",
+          clearProps: "transform,opacity",
+        },
       );
     }, shellRef);
 
@@ -652,13 +764,14 @@ export default function App() {
 
   // GSAP 3D-perspective staggered card choreography on boot reveal & every tab switch
   useLayoutEffect(() => {
-    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE;
+    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env
+      ?.MODE;
     if (mode === "test" || bootStage === "splash" || !stageRef.current) return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     const ctx = gsap.context(() => {
       const targets = stageRef.current?.querySelectorAll(
-        ".metric-card, .panel, .project-card, .client-card, .quick-win-card, .cleaner-row"
+        ".metric-card, .panel, .project-card, .client-card, .quick-win-card, .cleaner-row",
       );
       if (!targets || targets.length === 0) return;
       const isBoot = bootStage === "entering";
@@ -682,7 +795,7 @@ export default function App() {
           delay: isBoot ? 0.08 : 0,
           ease: "power3.out",
           clearProps: "transform,opacity",
-        }
+        },
       );
     }, stageRef);
 
@@ -711,6 +824,13 @@ export default function App() {
         playing={audioPlaying}
         enabled={eqMode !== "off"}
         liveMicReactive={eqMode === "live"}
+        onMicDenied={() => {
+          showToast(
+            "error",
+            "Mikrofon izni verilmedi; canlı ritim modu çalışmıyor. Sistem Ayarları > Gizlilik > Mikrofon bölümünden izin verebilirsiniz.",
+          );
+          setEqMode("auto");
+        }}
       />
       {arcadeOpen && <ArcadeOverlay onClose={() => setArcadeOpen(false)} />}
       <aside className="sidebar" aria-label="Ana Gezinme">
@@ -738,8 +858,8 @@ export default function App() {
               item.id === "processes"
                 ? processBadge
                 : item.id === "projects"
-                ? projectBadge
-                : null;
+                  ? projectBadge
+                  : null;
 
             return (
               <button
@@ -752,7 +872,9 @@ export default function App() {
                 <Icon size={16} aria-hidden="true" />
                 <span className="nav-item__label">{t(item.labelKey)}</span>
                 {badge && (
-                  <span className={`nav-badge nav-badge--${badge.tone} tabular`}>
+                  <span
+                    className={`nav-badge nav-badge--${badge.tone} tabular`}
+                  >
                     {badge.count}
                   </span>
                 )}
@@ -794,52 +916,62 @@ export default function App() {
             type="button"
             className="lang-switch-btn mono"
             onClick={() => setLang(lang === "tr" ? "en" : "tr")}
-            title={lang === "tr" ? "Switch UI to English" : "Arayüzü Türkçeye çevir"}
+            title={
+              lang === "tr" ? "Switch UI to English" : "Arayüzü Türkçeye çevir"
+            }
             aria-label="Dil Değiştir / Switch Language"
           >
             {lang === "tr" ? "EN" : "TR"}
           </button>
         </div>
 
-        <div
-          className="sidebar__footer sidebar__footer--arcade"
-          onClick={() => setArcadeOpen(true)}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setArcadeOpen(true);
-            }
-          }}
-          title="Gizli Arcade Modu: Card Invaders'ı başlatmak için tıklayın"
-        >
+        <div className="sidebar__footer sidebar__footer--arcade">
           <div className="status-dot-row">
             <span className="status-dot status-dot--live" />
-            <span className="truncate">
-              {metrics?.hostname || "Mission Control"}
-            </span>
+            {settings.module_arcade === "true" ? (
+              <button
+                type="button"
+                className="truncate"
+                style={{
+                  background: "none",
+                  border: 0,
+                  padding: 0,
+                  color: "inherit",
+                  font: "inherit",
+                  cursor: "pointer",
+                }}
+                onClick={() => setArcadeOpen(true)}
+                aria-label="Arcade: Card Invaders'ı başlat"
+                title="Card Invaders'ı başlatmak için tıklayın"
+              >
+                {metrics?.hostname || "Mission Control"}
+              </button>
+            ) : (
+              <span className="truncate">
+                {metrics?.hostname || "Mission Control"}
+              </span>
+            )}
             <button
               type="button"
               className={`eq-toggle-btn${
                 eqMode === "live"
                   ? " eq-toggle-btn--fft"
                   : eqMode === "auto" && audioPlaying
-                  ? " eq-toggle-btn--live"
-                  : ""
+                    ? " eq-toggle-btn--live"
+                    : ""
               }`}
               onClick={(e) => {
                 e.stopPropagation();
                 setEqMode((prev) =>
-                  prev === "auto" ? "live" : prev === "live" ? "off" : "auto"
+                  prev === "auto" ? "live" : prev === "live" ? "off" : "auto",
                 );
               }}
               title={
                 eqMode === "auto"
                   ? "Equalizer: Otomatik (Canlı Ritim FFT modu için tıklayın)"
                   : eqMode === "live"
-                  ? "Equalizer: Canlı Ritim FFT (Mikrofon/Hoparlör ritmine tepki verir — kapatmak için tıklayın)"
-                  : "Equalizer: Kapalı (Açmak için tıklayın)"
+                    ? "Equalizer: Canlı Ritim FFT (Mikrofon/Hoparlör ritmine tepki verir — kapatmak için tıklayın)"
+                    : "Equalizer: Kapalı (Açmak için tıklayın)"
               }
               aria-label="Müzik Equalizer Modu"
             >
@@ -847,7 +979,11 @@ export default function App() {
             </button>
           </div>
           {eqMode !== "off" && audioPlaying && audioTrack ? (
-            <span className="text-cyan mono truncate" style={{ fontSize: 10.5 }} title={audioTrack}>
+            <span
+              className="text-cyan mono truncate"
+              style={{ fontSize: 10.5 }}
+              title={audioTrack}
+            >
               ♪ {audioTrack}
             </span>
           ) : (
@@ -882,8 +1018,8 @@ export default function App() {
                     metrics.cpu_usage_pct > 85
                       ? "progress-fill--danger"
                       : metrics.cpu_usage_pct > 65
-                      ? "progress-fill--warning"
-                      : "progress-fill--cyan"
+                        ? "progress-fill--warning"
+                        : "progress-fill--cyan"
                   }`}
                   style={{ width: `${Math.min(100, metrics.cpu_usage_pct)}%` }}
                 />
@@ -912,8 +1048,8 @@ export default function App() {
                     metrics.mem_pressure === "critical"
                       ? "progress-fill--danger"
                       : metrics.mem_pressure === "warn"
-                      ? "progress-fill--warning"
-                      : "progress-fill--indigo"
+                        ? "progress-fill--warning"
+                        : "progress-fill--indigo"
                   }`}
                   style={{ width: `${Math.min(100, metrics.mem_used_pct)}%` }}
                 />
@@ -943,14 +1079,15 @@ export default function App() {
                     metrics.disk_used_pct > 85
                       ? "progress-fill--danger"
                       : metrics.disk_used_pct > 75
-                      ? "progress-fill--warning"
-                      : "progress-fill--emerald"
+                        ? "progress-fill--warning"
+                        : "progress-fill--emerald"
                   }`}
                   style={{ width: `${Math.min(100, metrics.disk_used_pct)}%` }}
                 />
               </span>
               <span className="telemetry-ribbon__meta tabular">
-                {formatBytes(metrics.disk_available_bytes)} {t("telem.disk_free")}
+                {formatBytes(metrics.disk_available_bytes)}{" "}
+                {t("telem.disk_free")}
               </span>
             </button>
 
@@ -963,13 +1100,15 @@ export default function App() {
                   metrics.thermal_state === "critical"
                     ? "text-danger"
                     : metrics.thermal_state === "serious"
-                    ? "text-warning"
-                    : metrics.thermal_state === "fair"
-                    ? "text-cyan"
-                    : "muted"
+                      ? "text-warning"
+                      : metrics.thermal_state === "fair"
+                        ? "text-cyan"
+                        : "muted"
                 }
               />
-              <span className="telemetry-ribbon__label">{t("telem.thermal")}</span>
+              <span className="telemetry-ribbon__label">
+                {t("telem.thermal")}
+              </span>
               <strong className="telemetry-ribbon__value tabular">
                 {metrics.temperature_c !== null
                   ? `${Math.round(metrics.temperature_c)}°C`
@@ -980,19 +1119,19 @@ export default function App() {
                   metrics.thermal_state === "critical"
                     ? "badge--danger"
                     : metrics.thermal_state === "serious"
-                    ? "badge--warning"
-                    : metrics.thermal_state === "fair"
-                    ? "badge--info"
-                    : "badge--success"
+                      ? "badge--warning"
+                      : metrics.thermal_state === "fair"
+                        ? "badge--info"
+                        : "badge--success"
                 }`}
               >
                 {metrics.thermal_state === "critical"
                   ? t("telem.critical")
                   : metrics.thermal_state === "serious"
-                  ? t("telem.serious")
-                  : metrics.thermal_state === "fair"
-                  ? t("telem.fair")
-                  : t("telem.nominal")}
+                    ? t("telem.serious")
+                    : metrics.thermal_state === "fair"
+                      ? t("telem.fair")
+                      : t("telem.nominal")}
               </span>
             </div>
 
@@ -1002,28 +1141,35 @@ export default function App() {
           </div>
         )}
 
-        {toast && (
-          <div
-            role="status"
-            className={`toast toast--${toast.tone}`}
-            data-testid="app-toast"
-          >
-            {toast.tone === "error" ? (
-              <ShieldAlert size={16} />
-            ) : (
-              <CheckCircle2 size={16} />
-            )}
-            <span>{toast.text}</span>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Bildirimi kapat"
-              onClick={() => setToast(null)}
+        <div className="toast-stack">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              role="status"
+              className={`toast toast--${toast.tone}`}
+              data-testid="app-toast"
             >
-              <X size={14} />
-            </button>
-          </div>
-        )}
+              {toast.tone === "error" ? (
+                <ShieldAlert size={16} />
+              ) : (
+                <CheckCircle2 size={16} />
+              )}
+              <span>{toast.text}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Bildirimi kapat"
+                onClick={() =>
+                  setToasts((prev) =>
+                    prev.filter((item) => item.id !== toast.id),
+                  )
+                }
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
 
         <div key={activeTab} ref={stageRef} className="tab-stage">
           {activeTab === "overview" && (
@@ -1070,7 +1216,9 @@ export default function App() {
               clients={clients}
               clientProjects={clientProjects}
               onAssignClient={handleAssignProjectToClient}
-              onConnectRemote={(client) => void handleConnectRemoteClient(client)}
+              onConnectRemote={(client) =>
+                void handleConnectRemoteClient(client)
+              }
               onFilterChange={setProjectFilter}
               onAddWorkspace={() => void handleAddWorkspace()}
               onRescan={() => void refreshWorkspacesAndProjects()}

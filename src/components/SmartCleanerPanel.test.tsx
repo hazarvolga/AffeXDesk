@@ -104,6 +104,7 @@ describe("SmartCleanerPanel", () => {
     const onNotify = vi.fn();
     mockedApi.runSystemCleaner.mockResolvedValue({
       total_freed_bytes: 200 * 1024 ** 3,
+      freed_unknown_ids: [],
       succeeded: 1,
       failed: 0,
       needs_docker_restart: true,

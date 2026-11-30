@@ -98,7 +98,11 @@ fn read_primary_disk_usage() -> (u64, u64, f32) {
 
     let selected = disks
         .iter()
-        .find(|d| d.mount_point().to_string_lossy().eq_ignore_ascii_case(root_mount))
+        .find(|d| {
+            d.mount_point()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(root_mount)
+        })
         .or_else(|| disks.iter().max_by_key(|d| d.total_space()));
 
     match selected {
@@ -145,10 +149,7 @@ fn read_temperature_c() -> Option<f32> {
 }
 
 #[cfg(target_os = "macos")]
-fn enrich_macos_hardware(
-    cpu_brand: &mut String,
-    thermal_state: &mut String,
-) -> String {
+fn enrich_macos_hardware(cpu_brand: &mut String, thermal_state: &mut String) -> String {
     use std::process::Command;
 
     if let Ok(output) = Command::new("sysctl")
@@ -184,10 +185,7 @@ fn enrich_macos_hardware(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn enrich_macos_hardware(
-    _cpu_brand: &mut String,
-    _thermal_state: &mut String,
-) -> String {
+fn enrich_macos_hardware(_cpu_brand: &mut String, _thermal_state: &mut String) -> String {
     if cfg!(target_os = "windows") {
         "Windows Display Adapter".to_string()
     } else {
@@ -276,6 +274,8 @@ pub struct AudioPlaybackStatus {
     pub playing: bool,
     pub source: Option<String>,
     pub track: Option<String>,
+    /// Stable code such as `automation_denied` when the player could not be queried.
+    pub error: Option<String>,
 }
 
 pub fn parse_pmset_audio_playing(stdout: &str) -> bool {
@@ -289,48 +289,90 @@ pub fn parse_pmset_audio_playing(stdout: &str) -> bool {
     })
 }
 
+/// Runs a helper process and kills it when it does not finish in time (a pending macOS
+/// permission prompt can block `osascript` indefinitely).
+fn output_with_timeout(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Maps `osascript` stderr to a stable error code the UI can explain.
+fn classify_osascript_error(stderr: &str) -> Option<&'static str> {
+    if stderr.contains("-1743") || stderr.to_ascii_lowercase().contains("not authorized") {
+        Some("automation_denied")
+    } else {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn query_macos_now_playing() -> (Option<String>, Option<String>) {
-    // Only query Spotify / Music if already running (never launch them)
-    if Command::new("pgrep")
-        .args(["-x", "Spotify"])
+fn is_process_running(name: &str) -> bool {
+    Command::new("pgrep")
+        .args(["-x", name])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-    {
-        if let Ok(out) = Command::new("osascript")
-            .args([
-                "-e",
-                r#"tell application "Spotify" to if player state is playing then (name of current track & " — " & artist of current track)"#,
-            ])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return (Some("Spotify".to_string()), Some(s));
+}
+
+/// Asks a running player for its current track. `Err` carries a stable error code.
+#[cfg(target_os = "macos")]
+fn query_player_track(app: &str) -> Result<Option<String>, &'static str> {
+    let script = format!(
+        r#"tell application "{app}" to if player state is playing then (name of current track & " - " & artist of current track)"#
+    );
+    let out = output_with_timeout(
+        Command::new("osascript").args(["-e", &script]),
+        std::time::Duration::from_secs(3),
+    )
+    .ok_or("player_query_timeout")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(classify_osascript_error(&stderr).unwrap_or("player_query_failed"));
+    }
+    let track = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((!track.is_empty()).then_some(track))
+}
+
+/// Only queries Spotify / Music when already running (never launches them).
+#[cfg(target_os = "macos")]
+fn query_macos_now_playing() -> (Option<String>, Option<String>, Option<String>) {
+    for (process, label) in [("Spotify", "Spotify"), ("Music", "Apple Music")] {
+        if !is_process_running(process) {
+            continue;
+        }
+        match query_player_track(process) {
+            Ok(Some(track)) => return (Some(label.to_string()), Some(track), None),
+            Ok(None) => {}
+            Err(code) => {
+                return (
+                    Some("Sistem Sesi".to_string()),
+                    None,
+                    Some(code.to_string()),
+                )
             }
         }
     }
-    if Command::new("pgrep")
-        .args(["-x", "Music"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-    {
-        if let Ok(out) = Command::new("osascript")
-            .args([
-                "-e",
-                r#"tell application "Music" to if player state is playing then (name of current track & " — " & artist of current track)"#,
-            ])
-            .output()
-        {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return (Some("Apple Music".to_string()), Some(s));
-            }
-        }
-    }
-    (Some("Sistem Sesi".to_string()), None)
+    (Some("Sistem Sesi".to_string()), None, None)
 }
 
 pub fn detect_audio_playback() -> AudioPlaybackStatus {
@@ -340,11 +382,12 @@ pub fn detect_audio_playback() -> AudioPlaybackStatus {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 if parse_pmset_audio_playing(&text) {
-                    let (source, track) = query_macos_now_playing();
+                    let (source, track, error) = query_macos_now_playing();
                     return AudioPlaybackStatus {
                         playing: true,
                         source,
                         track,
+                        error,
                     };
                 }
             }
@@ -362,6 +405,7 @@ pub fn detect_audio_playback() -> AudioPlaybackStatus {
                         playing: true,
                         source: Some("PulseAudio / PipeWire".to_string()),
                         track: None,
+                        error: None,
                     };
                 }
             }
@@ -378,6 +422,37 @@ pub fn detect_audio_playback() -> AudioPlaybackStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osascript_permission_denial_is_recognised() {
+        let denied = "execution error: Not authorized to send Apple events to Spotify. (-1743)";
+        assert_eq!(classify_osascript_error(denied), Some("automation_denied"));
+        assert_eq!(classify_osascript_error("syntax error"), None);
+        assert_eq!(classify_osascript_error(""), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_helper_process_is_killed_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let out = output_with_timeout(
+            Command::new("sleep").arg("30"),
+            std::time::Duration::from_millis(300),
+        );
+        assert!(out.is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_helper_process_returns_its_output() {
+        let out = output_with_timeout(
+            Command::new("echo").arg("hi"),
+            std::time::Duration::from_secs(5),
+        )
+        .expect("output");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
 
     #[test]
     fn mem_pressure_thresholds_classify_correctly() {
@@ -402,13 +477,22 @@ mod tests {
     #[test]
     fn macos_pmset_therm_parser_handles_speed_limits() {
         let nominal = "Note: No thermal warning level has been recorded\n\tCPU_Scheduler_Limit \t= 100\n\tCPU_Available_CPUs \t= 18\n\tCPU_Speed_Limit \t= 100\n";
-        assert_eq!(parse_macos_pmset_therm(nominal), Some("nominal".to_string()));
+        assert_eq!(
+            parse_macos_pmset_therm(nominal),
+            Some("nominal".to_string())
+        );
 
         let throttled = "\tCPU_Speed_Limit \t= 72\n";
-        assert_eq!(parse_macos_pmset_therm(throttled), Some("serious".to_string()));
+        assert_eq!(
+            parse_macos_pmset_therm(throttled),
+            Some("serious".to_string())
+        );
 
         let critical = "\tCPU_Speed_Limit = 45\n";
-        assert_eq!(parse_macos_pmset_therm(critical), Some("critical".to_string()));
+        assert_eq!(
+            parse_macos_pmset_therm(critical),
+            Some("critical".to_string())
+        );
 
         assert_eq!(parse_macos_pmset_therm(""), None);
     }

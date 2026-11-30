@@ -12,7 +12,7 @@ export type UiLanguage = "en" | "tr";
 
 const STORAGE_KEY = "affexdesk.ui_language.v1";
 
-const DICTIONARY: Record<UiLanguage, Record<string, string>> = {
+export const DICTIONARY: Record<UiLanguage, Record<string, string>> = {
   tr: {
     // Navigation
     "nav.overview": "Genel Bakış",

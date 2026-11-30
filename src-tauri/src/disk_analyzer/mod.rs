@@ -271,11 +271,30 @@ fn protected_paths_for_home(home: Option<&Path>) -> Vec<PathBuf> {
         PathBuf::from("/Volumes"),
         PathBuf::from("/opt"),
         PathBuf::from("/opt/homebrew"),
+        // Linux top-level directories (macOS ignores the ones it does not have).
+        PathBuf::from("/home"),
+        PathBuf::from("/boot"),
+        PathBuf::from("/root"),
+        PathBuf::from("/mnt"),
+        PathBuf::from("/media"),
+        PathBuf::from("/srv"),
+        PathBuf::from("/lib"),
+        PathBuf::from("/lib64"),
+        PathBuf::from("/dev"),
+        PathBuf::from("/proc"),
+        PathBuf::from("/sys"),
+        PathBuf::from("/run"),
+        PathBuf::from("/snap"),
     ];
 
     if let Some(h) = home {
         let h_norm = normalize_path(h);
         protected.push(h_norm.clone());
+        // Configuration and credentials that would be painful or unsafe to lose.
+        for sub in [".config", ".local", ".aws", ".kube", ".docker"] {
+            protected.push(h_norm.join(sub));
+        }
+        protected.push(h_norm.join(".local").join("share"));
         for sub in [
             "Desktop",
             "Documents",
@@ -309,10 +328,21 @@ fn protected_prefix_paths_for_home(home: Option<&Path>) -> Vec<PathBuf> {
         PathBuf::from("/var"),
         PathBuf::from("/private"),
         PathBuf::from("/Applications"),
+        PathBuf::from("/boot"),
+        PathBuf::from("/lib"),
+        PathBuf::from("/lib64"),
+        PathBuf::from("/dev"),
+        PathBuf::from("/proc"),
+        PathBuf::from("/sys"),
+        PathBuf::from("/snap"),
     ];
 
     if let Some(h) = home {
         let h_norm = normalize_path(h);
+        prefixes.push(h_norm.join(".aws"));
+        prefixes.push(h_norm.join(".kube"));
+        prefixes.push(h_norm.join("Library").join("Messages"));
+        prefixes.push(h_norm.join("Library").join("Mail"));
         prefixes.push(h_norm.join(".ssh"));
         prefixes.push(h_norm.join(".gnupg"));
         prefixes.push(h_norm.join("Library").join("Keychains"));
@@ -327,30 +357,65 @@ fn protected_prefix_paths_for_home(home: Option<&Path>) -> Vec<PathBuf> {
     prefixes
 }
 
+/// APFS and NTFS ignore case, so `/USERS` and `/Users` are the same folder.
+fn lower_path(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+fn same_path_ci(a: &Path, b: &Path) -> bool {
+    lower_path(a) == lower_path(b)
+}
+
+fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
+    lower_path(path).starts_with(lower_path(prefix))
+}
+
+/// `/Volumes/<name>` is a mounted disk: deleting it removes a whole volume.
+fn is_volume_mount_point(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    parts.len() == 3 && parts[0] == "/" && parts[1] == "volumes"
+}
+
 fn has_git_component(path: &Path) -> bool {
     path.components()
         .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
 }
 
 fn is_protected_windows_path(raw: &str) -> bool {
-    let normalized = raw
+    let mut normalized = raw
         .trim()
         .replace('\\', "/")
         .trim_end_matches('/')
         .to_ascii_lowercase();
-
-    if normalized == "c:" || normalized == "c:/users" {
-        return true;
+    // `canonicalize` on Windows returns `\\?\C:\...`; look through that prefix.
+    if let Some(rest) = normalized.strip_prefix("//?/") {
+        normalized = rest.to_owned();
     }
 
-    const WINDOWS_PREFIXES: [&str; 3] = [
-        "c:/windows",
-        "c:/program files",
-        "c:/program files (x86)",
+    let bytes = normalized.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':';
+    if !has_drive {
+        return false;
+    }
+    let after_drive = &normalized[2..];
+
+    // Any drive root, and the folders that hold other users' data or the system.
+    if after_drive.is_empty() || after_drive == "/users" {
+        return true;
+    }
+    const WINDOWS_FOLDERS: [&str; 5] = [
+        "/windows",
+        "/program files",
+        "/program files (x86)",
+        "/programdata",
+        "/$recycle.bin",
     ];
-    WINDOWS_PREFIXES
+    WINDOWS_FOLDERS
         .iter()
-        .any(|prefix| normalized == *prefix || normalized.starts_with(&format!("{prefix}/")))
+        .any(|folder| after_drive == *folder || after_drive.starts_with(&format!("{folder}/")))
 }
 
 pub fn is_protected_path(path: &Path) -> bool {
@@ -372,17 +437,22 @@ fn is_protected_path_with_home(path: &Path, home: Option<&Path>) -> bool {
     let canonical = fs::canonicalize(path).ok().map(|p| normalize_path(&p));
     let protected = protected_paths_for_home(home);
 
+    if is_volume_mount_point(&norm) || canonical.as_ref().is_some_and(|c| is_volume_mount_point(c))
+    {
+        return true;
+    }
+
     for p in &protected {
         let p_norm = normalize_path(p);
-        if norm == p_norm {
+        if same_path_ci(&norm, &p_norm) {
             return true;
         }
         if let Some(ref c) = canonical {
-            if *c == p_norm {
+            if same_path_ci(c, &p_norm) {
                 return true;
             }
             if let Ok(p_canon) = fs::canonicalize(p) {
-                if *c == normalize_path(&p_canon) {
+                if same_path_ci(c, &normalize_path(&p_canon)) {
                     return true;
                 }
             }
@@ -392,15 +462,15 @@ fn is_protected_path_with_home(path: &Path, home: Option<&Path>) -> bool {
     let prefixes = protected_prefix_paths_for_home(home);
     for prefix in &prefixes {
         let p_norm = normalize_path(prefix);
-        if norm.starts_with(&p_norm) {
+        if starts_with_ci(&norm, &p_norm) {
             return true;
         }
         if let Some(ref c) = canonical {
-            if c.starts_with(&p_norm) {
+            if starts_with_ci(c, &p_norm) {
                 return true;
             }
             if let Ok(p_canon) = fs::canonicalize(prefix) {
-                if c.starts_with(normalize_path(&p_canon)) {
+                if starts_with_ci(c, &normalize_path(&p_canon)) {
                     return true;
                 }
             }
@@ -432,7 +502,10 @@ pub fn classify_entry(path: &Path, name: &str) -> (String, bool, Option<String>)
         (
             "ai_models",
             true,
-            Some("Yerel AI model ağırlıkları — kullanılmayan modeller güvenle temizlenebilir.".to_string()),
+            Some(
+                "Yerel AI model ağırlıkları — kullanılmayan modeller güvenle temizlenebilir."
+                    .to_string(),
+            ),
         )
     } else if name_lower == "deriveddata"
         || path_lower.contains("/xcode/deriveddata")
@@ -478,7 +551,11 @@ pub fn classify_entry(path: &Path, name: &str) -> (String, bool, Option<String>)
         } else {
             "Medya ve video dosyaları — silmeden önce içeriği kontrol edin."
         };
-        ("media_render", is_render_cache, Some(media_hint.to_string()))
+        (
+            "media_render",
+            is_render_cache,
+            Some(media_hint.to_string()),
+        )
     } else if name_lower == ".trash"
         || path_lower.ends_with("/.trash")
         || path_lower.contains("/library/caches")
@@ -502,7 +579,10 @@ pub fn classify_entry(path: &Path, name: &str) -> (String, bool, Option<String>)
         (
             "system_cache",
             false,
-            Some("Uygulama verileri içerir — içine girip kullanmadığınız uygulamaları temizleyin.".to_string()),
+            Some(
+                "Uygulama verileri içerir — içine girip kullanmadığınız uygulamaları temizleyin."
+                    .to_string(),
+            ),
         )
     } else if name_lower == "downloads"
         || path_lower.ends_with("/downloads")
@@ -514,7 +594,10 @@ pub fn classify_entry(path: &Path, name: &str) -> (String, bool, Option<String>)
         (
             "downloads",
             true,
-            Some("İndirilen kurulum dosyaları ve arşivler — kontrol edip temizleyebilirsiniz.".to_string()),
+            Some(
+                "İndirilen kurulum dosyaları ve arşivler — kontrol edip temizleyebilirsiniz."
+                    .to_string(),
+            ),
         )
     } else if name_lower == "dev"
         || name_lower == "projects"
@@ -527,7 +610,10 @@ pub fn classify_entry(path: &Path, name: &str) -> (String, bool, Option<String>)
         (
             "projects",
             false,
-            Some("Proje klasörü — içine girip node_modules/target gibi önbellekleri temizleyin.".to_string()),
+            Some(
+                "Proje klasörü — içine girip node_modules/target gibi önbellekleri temizleyin."
+                    .to_string(),
+            ),
         )
     } else {
         ("other", false, None)
@@ -554,7 +640,11 @@ fn read_primary_disk_space() -> (u64, u64, u64) {
 
     let selected = disks
         .iter()
-        .find(|d| d.mount_point().to_string_lossy().eq_ignore_ascii_case(root_mount))
+        .find(|d| {
+            d.mount_point()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(root_mount)
+        })
         .or_else(|| disks.iter().max_by_key(|d| d.total_space()));
 
     match selected {
@@ -985,7 +1075,10 @@ fn scan_quick_wins(
     }
 
     let mut candidate_paths: Vec<(String, PathBuf)> = vec![
-        ("HuggingFace Cache".to_string(), home.join(".cache/huggingface")),
+        (
+            "HuggingFace Cache".to_string(),
+            home.join(".cache/huggingface"),
+        ),
         ("Ollama Modelleri".to_string(), home.join(".ollama")),
         ("LM Studio".to_string(), home.join(".lmstudio")),
         ("MLX-Serve".to_string(), home.join(".mlx-serve")),
@@ -1001,7 +1094,10 @@ fn scan_quick_wins(
         ("Cargo Cache".to_string(), home.join(".cargo")),
         ("npm Cache".to_string(), home.join(".npm")),
         ("pnpm Store".to_string(), home.join("Library/pnpm/store")),
-        ("Homebrew Cache".to_string(), home.join("Library/Caches/Homebrew")),
+        (
+            "Homebrew Cache".to_string(),
+            home.join("Library/Caches/Homebrew"),
+        ),
         ("Gradle Cache".to_string(), home.join(".gradle")),
         ("Python / UV Cache".to_string(), home.join(".cache/uv")),
         ("Geliştirme (dev)".to_string(), home.join("dev")),
@@ -1009,7 +1105,10 @@ fn scan_quick_wins(
 
     if include_protected {
         candidate_paths.extend([
-            ("İndirilenler (Downloads)".to_string(), home.join("Downloads")),
+            (
+                "İndirilenler (Downloads)".to_string(),
+                home.join("Downloads"),
+            ),
             ("Filmler (Movies)".to_string(), home.join("Movies")),
             ("Belgeler (Documents)".to_string(), home.join("Documents")),
             ("Masaüstü (Desktop)".to_string(), home.join("Desktop")),
@@ -1018,8 +1117,14 @@ fn scan_quick_wins(
                 "Application Support".to_string(),
                 home.join("Library/Application Support"),
             ),
-            ("Uygulamalar (/Applications)".to_string(), PathBuf::from("/Applications")),
-            ("Homebrew (/opt/homebrew)".to_string(), PathBuf::from("/opt/homebrew")),
+            (
+                "Uygulamalar (/Applications)".to_string(),
+                PathBuf::from("/Applications"),
+            ),
+            (
+                "Homebrew (/opt/homebrew)".to_string(),
+                PathBuf::from("/opt/homebrew"),
+            ),
             (
                 "Sistem App Support (/Library)".to_string(),
                 PathBuf::from("/Library/Application Support"),
@@ -1057,10 +1162,7 @@ fn scan_quick_wins(
         .into_iter()
         .filter(|(_, size)| *size > 0)
         .map(|((label, path, is_dir), size_bytes)| {
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&label);
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&label);
             let (category, safe_to_clean, clean_hint) = classify_entry(&path, file_name);
             let pct_of_parent = if disk_used_bytes > 0 {
                 ((size_bytes as f64 / disk_used_bytes as f64) * 100.0) as f32
@@ -1148,8 +1250,8 @@ pub fn scan_disk_breakdown(
         None => false,
     };
 
-    let read_dir = fs::read_dir(&root)
-        .map_err(|err| format!("Klasör okunamadı ({root_path}): {err}"))?;
+    let read_dir =
+        fs::read_dir(&root).map_err(|err| format!("Klasör okunamadı ({root_path}): {err}"))?;
 
     let mut children: Vec<(String, PathBuf, bool)> = Vec::new();
     for entry in read_dir.flatten() {
@@ -1174,7 +1276,10 @@ pub fn scan_disk_breakdown(
         for (label, sys_path) in [
             ("/Applications", "/Applications"),
             ("/opt/homebrew", "/opt/homebrew"),
-            ("/Library/Application Support", "/Library/Application Support"),
+            (
+                "/Library/Application Support",
+                "/Library/Application Support",
+            ),
         ] {
             let pb = PathBuf::from(sys_path);
             if pb.exists() && pb.is_dir() {
@@ -1185,9 +1290,7 @@ pub fn scan_disk_breakdown(
 
     let mut known_sizes: HashMap<PathBuf, u64> = HashMap::new();
     let sizes = measure_paths_parallel_with_cache(&children, include_protected, &mut known_sizes);
-    let total_scanned_bytes: u64 = sizes
-        .iter()
-        .fold(0u64, |acc, &sz| acc.saturating_add(sz));
+    let total_scanned_bytes: u64 = sizes.iter().fold(0u64, |acc, &sz| acc.saturating_add(sz));
 
     let mut category_sums: HashMap<String, u64> = HashMap::new();
     let mut entries: Vec<DiskEntry> = children
@@ -1322,12 +1425,8 @@ pub fn move_path_to_trash(path: &str) -> Result<u64, String> {
         return Err("symlink_not_allowed".to_string());
     }
 
-    let canonical = fs::canonicalize(&target).map_err(|err| {
-        format!(
-            "Yol çözümlenemedi ({}): {err}",
-            target.to_string_lossy()
-        )
-    })?;
+    let canonical = fs::canonicalize(&target)
+        .map_err(|err| format!("Yol çözümlenemedi ({}): {err}", target.to_string_lossy()))?;
     if is_protected_path_with_home(&canonical, home.as_deref()) || has_git_component(&canonical) {
         return Err("protected_path".to_string());
     }
@@ -1645,7 +1744,33 @@ pub fn scan_disk_ai_models(active_model_ids: &[String]) -> Vec<DiskAiModel> {
     models
 }
 
-pub fn delete_path_permanently(path: &str) -> Result<u64, String> {
+/// What the user is shown between the two confirmation steps, and the proof of that first step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermanentDeleteTicket {
+    pub token: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+const TICKET_TTL_SECS: u64 = 300;
+
+fn delete_tickets() -> &'static Mutex<HashMap<String, (PathBuf, Instant)>> {
+    static TICKETS: OnceLock<Mutex<HashMap<String, (PathBuf, Instant)>>> = OnceLock::new();
+    TICKETS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn new_ticket_token() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    // Not a secret: it only proves that the preview step ran for this path in this process.
+    format!("del-{}-{nanos:x}", std::process::id())
+}
+
+/// Validates a target for permanent deletion and returns its canonical path and metadata.
+fn resolve_permanent_delete_target(path: &str) -> Result<(PathBuf, fs::Metadata), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("protected_path".to_string());
@@ -1653,6 +1778,10 @@ pub fn delete_path_permanently(path: &str) -> Result<u64, String> {
 
     let home = dirs::home_dir();
     let target = expand_tilde(trimmed, home.as_deref());
+    // A relative path would be resolved against the app's working directory.
+    if !target.is_absolute() && !is_protected_windows_path(trimmed) && !trimmed.contains(":\\") {
+        return Err("protected_path".to_string());
+    }
 
     if is_protected_path_with_home(&target, home.as_deref()) || has_git_component(&target) {
         return Err("protected_path".to_string());
@@ -1675,15 +1804,56 @@ pub fn delete_path_permanently(path: &str) -> Result<u64, String> {
         return Err("symlink_not_allowed".to_string());
     }
 
-    let canonical = fs::canonicalize(&target).map_err(|err| {
-        format!(
-            "Yol çözümlenemedi ({}): {err}",
-            target.to_string_lossy()
-        )
-    })?;
+    let canonical = fs::canonicalize(&target)
+        .map_err(|err| format!("Yol çözümlenemedi ({}): {err}", target.to_string_lossy()))?;
 
     if is_protected_path_with_home(&canonical, home.as_deref()) || has_git_component(&canonical) {
         return Err("protected_path".to_string());
+    }
+    // A repository root holds history that exists nowhere else; remove it by hand if intended.
+    if meta.is_dir() && canonical.join(".git").exists() {
+        return Err("git_repository_root".to_string());
+    }
+
+    Ok((canonical, meta))
+}
+
+/// Step 1 of 2: checks the path and issues a single-use ticket bound to it.
+pub fn prepare_permanent_delete(path: &str) -> Result<PermanentDeleteTicket, String> {
+    let (canonical, _) = resolve_permanent_delete_target(path)?;
+    let size_bytes = measure_path_size(&canonical);
+    let token = new_ticket_token();
+
+    let mut tickets = delete_tickets()
+        .lock()
+        .map_err(|_| "ticket_store_unavailable".to_string())?;
+    let ttl = Duration::from_secs(TICKET_TTL_SECS);
+    tickets.retain(|_, (_, issued)| issued.elapsed() < ttl);
+    tickets.insert(token.clone(), (canonical.clone(), Instant::now()));
+
+    Ok(PermanentDeleteTicket {
+        token,
+        path: canonical.to_string_lossy().into_owned(),
+        size_bytes,
+    })
+}
+
+/// Step 2 of 2: deletes the path the ticket was issued for. The ticket works once.
+pub fn delete_path_permanently(path: &str, token: &str) -> Result<u64, String> {
+    let (canonical, meta) = resolve_permanent_delete_target(path)?;
+
+    {
+        let mut tickets = delete_tickets()
+            .lock()
+            .map_err(|_| "ticket_store_unavailable".to_string())?;
+        // A ticket for another path is not consumed: only the matching delete uses it up.
+        let valid = tickets.get(token).is_some_and(|(bound_path, issued)| {
+            *bound_path == canonical && issued.elapsed() < Duration::from_secs(TICKET_TTL_SECS)
+        });
+        if !valid {
+            return Err("confirmation_required".to_string());
+        }
+        tickets.remove(token);
     }
 
     let reclaimed_bytes = measure_path_size(&canonical);
@@ -1730,15 +1900,19 @@ mod tests {
     #[test]
     fn delete_path_permanently_rejects_protected_and_deletes_temp_dir() {
         assert_eq!(
-            delete_path_permanently("/System"),
+            prepare_permanent_delete("/System").map(|t| t.token),
             Err("protected_path".to_string())
         );
         assert_eq!(
-            delete_path_permanently("/tmp/demo/.git"),
+            delete_path_permanently("/System", "any-token"),
             Err("protected_path".to_string())
         );
         assert_eq!(
-            delete_path_permanently("/tmp/demo/.GIT/config"),
+            delete_path_permanently("/tmp/demo/.git", "any-token"),
+            Err("protected_path".to_string())
+        );
+        assert_eq!(
+            delete_path_permanently("/tmp/demo/.GIT/config", "any-token"),
             Err("protected_path".to_string())
         );
         assert_eq!(
@@ -1757,15 +1931,125 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = test_base.join(format!("affexdesk_perm_delete_{}_{nanos}", std::process::id()));
+        let dir = test_base.join(format!(
+            "affexdesk_perm_delete_{}_{nanos}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).expect("create temp dir");
         let payload = dir.join("model.bin");
         fs::write(&payload, vec![b'X'; 32 * 1024]).expect("write payload");
         assert!(dir.exists());
 
-        let freed = delete_path_permanently(&dir.to_string_lossy()).expect("delete succeeds");
+        let ticket = prepare_permanent_delete(&dir.to_string_lossy()).expect("ticket");
+        assert!(ticket.size_bytes > 0);
+        let freed = delete_path_permanently(&dir.to_string_lossy(), &ticket.token)
+            .expect("delete succeeds");
         assert!(freed > 0);
         assert!(!dir.exists());
+    }
+
+    /// A scratch dir under `~/.cache`: the OS temp dir lives under the protected `/var`.
+    fn deletable_temp_dir(prefix: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = dirs::home_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join(".cache")
+            .join(format!("affexdesk_{prefix}_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn permanent_delete_needs_a_single_use_ticket_for_the_same_path() {
+        let first = deletable_temp_dir("ticket_first");
+        let second = deletable_temp_dir("ticket_second");
+        fs::write(first.join("a.bin"), b"a").expect("write");
+        fs::write(second.join("b.bin"), b"b").expect("write");
+
+        // No ticket, an empty ticket and a made-up ticket never delete anything.
+        for token in ["", "not-a-real-ticket"] {
+            assert_eq!(
+                delete_path_permanently(&first.to_string_lossy(), token),
+                Err("confirmation_required".to_string())
+            );
+        }
+        assert!(first.exists());
+
+        // A ticket issued for one path cannot delete another.
+        let ticket = prepare_permanent_delete(&first.to_string_lossy()).expect("ticket");
+        assert_eq!(
+            delete_path_permanently(&second.to_string_lossy(), &ticket.token),
+            Err("confirmation_required".to_string())
+        );
+        assert!(second.exists());
+
+        // The right ticket works once; a replay is refused.
+        delete_path_permanently(&first.to_string_lossy(), &ticket.token).expect("first delete");
+        assert!(!first.exists());
+        fs::create_dir_all(&first).expect("recreate");
+        assert_eq!(
+            delete_path_permanently(&first.to_string_lossy(), &ticket.token),
+            Err("confirmation_required".to_string())
+        );
+        assert!(first.exists());
+
+        let _ = fs::remove_dir_all(&first);
+        let _ = fs::remove_dir_all(&second);
+    }
+
+    #[test]
+    fn permanent_delete_refuses_a_git_repository_root_and_relative_paths() {
+        let repo = deletable_temp_dir("repo_root");
+        fs::create_dir_all(repo.join(".git")).expect("git dir");
+        fs::write(repo.join("src.rs"), b"x").expect("write");
+        assert_eq!(
+            prepare_permanent_delete(&repo.to_string_lossy()).map(|t| t.token),
+            Err("git_repository_root".to_string())
+        );
+        assert!(repo.join("src.rs").exists());
+
+        assert_eq!(
+            prepare_permanent_delete("some/relative/dir").map(|t| t.token),
+            Err("protected_path".to_string())
+        );
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn protected_list_covers_linux_windows_and_letter_case() {
+        let home = Some(Path::new("/home/dev"));
+        for path in [
+            "/home", "/boot", "/root", "/mnt", "/media", "/srv", "/lib", "/USERS", "/SYSTEM",
+        ] {
+            assert!(
+                is_protected_path_with_home(Path::new(path), home),
+                "{path} must be protected"
+            );
+        }
+        for path in [
+            "/home/dev/.config",
+            "/home/dev/.aws",
+            "/home/dev/.aws/credentials",
+        ] {
+            assert!(
+                is_protected_path_with_home(Path::new(path), home),
+                "{path} must be protected"
+            );
+        }
+        for path in [
+            "D:\\",
+            "D:\\Users",
+            "C:\\ProgramData",
+            "c:\\USERS",
+            "\\\\?\\C:\\Windows\\System32",
+            "E:\\Windows",
+        ] {
+            assert!(is_protected_windows_path(path), "{path} must be protected");
+        }
+        assert!(!is_protected_windows_path("D:\\work\\old-build"));
     }
 
     #[test]
@@ -1828,8 +2112,7 @@ mod tests {
         assert_eq!(cat, "dev_cache");
         assert!(safe);
 
-        let (cat, safe, _) =
-            classify_entry(Path::new("/Users/tester/Library/Caches"), "Caches");
+        let (cat, safe, _) = classify_entry(Path::new("/Users/tester/Library/Caches"), "Caches");
         assert_eq!(cat, "system_cache");
         assert!(safe);
 
@@ -1875,7 +2158,10 @@ mod tests {
         assert_eq!(report.entries[1].name, "node_modules");
         assert_eq!(report.entries[1].category, "dev_cache");
         assert!(report.entries[1].is_dir);
-        assert_eq!(report.entries[1].safe_to_clean, !is_protected_path(&sub_dir));
+        assert_eq!(
+            report.entries[1].safe_to_clean,
+            !is_protected_path(&sub_dir)
+        );
 
         assert_eq!(report.entries[2].name, "notes.txt");
         assert_eq!(report.entries[2].category, "other");
@@ -1905,48 +2191,143 @@ mod tests {
         let fake_home = Path::new("/Users/tester");
 
         // Prefix protection
-        assert!(is_protected_path_with_home(Path::new("/System/Library/CoreServices"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/etc/hosts"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Applications/Safari.app"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/usr/local/bin"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/private/var/db"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/.ssh/id_ed25519"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/.gnupg/pubring.kbx"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Library/Keychains/login.keychain-db"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Library/Containers/com.docker.docker"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"), Some(fake_home)));
+        assert!(is_protected_path_with_home(
+            Path::new("/System/Library/CoreServices"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/etc/hosts"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Applications/Safari.app"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/usr/local/bin"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/private/var/db"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/.ssh/id_ed25519"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/.gnupg/pubring.kbx"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/Library/Keychains/login.keychain-db"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/Library/Containers/com.docker.docker"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new(
+                "/Users/tester/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+            ),
+            Some(fake_home)
+        ));
 
         // Application Support & Homebrew root protection (but allow children)
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Library/Application Support"), Some(fake_home)));
-        assert!(!is_protected_path_with_home(Path::new("/Users/tester/Library/Application Support/SomeApp"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Library/Application Support"), Some(fake_home)));
-        assert!(!is_protected_path_with_home(Path::new("/Library/Application Support/SomeApp"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/opt/homebrew"), Some(fake_home)));
-        assert!(!is_protected_path_with_home(Path::new("/opt/homebrew/Cellar"), Some(fake_home)));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/Library/Application Support"),
+            Some(fake_home)
+        ));
+        assert!(!is_protected_path_with_home(
+            Path::new("/Users/tester/Library/Application Support/SomeApp"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Library/Application Support"),
+            Some(fake_home)
+        ));
+        assert!(!is_protected_path_with_home(
+            Path::new("/Library/Application Support/SomeApp"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/opt/homebrew"),
+            Some(fake_home)
+        ));
+        assert!(!is_protected_path_with_home(
+            Path::new("/opt/homebrew/Cellar"),
+            Some(fake_home)
+        ));
 
         // Windows system roots
-        assert!(is_protected_path_with_home(Path::new("C:\\"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("C:\\Windows\\System32"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("C:\\Program Files\\App"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("C:\\Program Files (x86)\\App"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("C:\\Users"), Some(fake_home)));
-        assert!(!is_protected_path_with_home(Path::new("C:\\Users\\tester\\Downloads\\old.zip"), Some(fake_home)));
+        assert!(is_protected_path_with_home(
+            Path::new("C:\\"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("C:\\Windows\\System32"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("C:\\Program Files\\App"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("C:\\Program Files (x86)\\App"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("C:\\Users"),
+            Some(fake_home)
+        ));
+        assert!(!is_protected_path_with_home(
+            Path::new("C:\\Users\\tester\\Downloads\\old.zip"),
+            Some(fake_home)
+        ));
 
         // Downloads & Movies root protection (but allow children)
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Downloads"), Some(fake_home)));
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Movies"), Some(fake_home)));
-        assert!(!is_protected_path_with_home(Path::new("/Users/tester/Downloads/old.dmg"), Some(fake_home)));
-        assert!(!is_protected_path_with_home(Path::new("/Users/tester/Movies/CacheClip"), Some(fake_home)));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/Downloads"),
+            Some(fake_home)
+        ));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/Movies"),
+            Some(fake_home)
+        ));
+        assert!(!is_protected_path_with_home(
+            Path::new("/Users/tester/Downloads/old.dmg"),
+            Some(fake_home)
+        ));
+        assert!(!is_protected_path_with_home(
+            Path::new("/Users/tester/Movies/CacheClip"),
+            Some(fake_home)
+        ));
 
         // Parent traversal cannot bypass protection
-        assert!(is_protected_path_with_home(Path::new("/Users/tester/Downloads/../.ssh/id_rsa"), Some(fake_home)));
+        assert!(is_protected_path_with_home(
+            Path::new("/Users/tester/Downloads/../.ssh/id_rsa"),
+            Some(fake_home)
+        ));
 
         #[cfg(target_os = "macos")]
         {
-            assert!(is_macos_tcc_gated(Path::new("/Users/tester/Desktop/report.pdf"), Some(fake_home)));
-            assert!(is_macos_tcc_gated(Path::new("/Users/tester/Documents/sub/file.txt"), Some(fake_home)));
-            assert!(is_macos_tcc_gated(Path::new("/Users/tester/Library/Application Support/MobileSync/Backup"), Some(fake_home)));
-            assert!(!is_macos_tcc_gated(Path::new("/Users/tester/Library/Caches/Homebrew"), Some(fake_home)));
+            assert!(is_macos_tcc_gated(
+                Path::new("/Users/tester/Desktop/report.pdf"),
+                Some(fake_home)
+            ));
+            assert!(is_macos_tcc_gated(
+                Path::new("/Users/tester/Documents/sub/file.txt"),
+                Some(fake_home)
+            ));
+            assert!(is_macos_tcc_gated(
+                Path::new("/Users/tester/Library/Application Support/MobileSync/Backup"),
+                Some(fake_home)
+            ));
+            assert!(!is_macos_tcc_gated(
+                Path::new("/Users/tester/Library/Caches/Homebrew"),
+                Some(fake_home)
+            ));
         }
     }
 
@@ -1960,7 +2341,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = home.join(format!(".affexdesk_test_trash_sym_{}_{nanos}", std::process::id()));
+        let dir = home.join(format!(
+            ".affexdesk_test_trash_sym_{}_{nanos}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).expect("create test dir");
         let real_file = dir.join("real.txt");
         let link_file = dir.join("link.txt");

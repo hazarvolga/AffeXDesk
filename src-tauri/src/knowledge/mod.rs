@@ -453,14 +453,7 @@ fn rust_fallback_search(exports_dir: &Path, query: &str, limit: usize) -> Vec<Kn
         .collect()
 }
 
-fn extended_path_env() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{current}")
-    } else {
-        current
-    }
-}
+use crate::pathenv::extended_path_env;
 
 pub fn search_knowledge_hub(
     root_dir: &str,

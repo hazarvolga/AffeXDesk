@@ -1,7 +1,11 @@
 use std::process::Command;
 
 pub fn build_remote_uri(tool: &str, raw_id: &str) -> Result<String, String> {
-    let cleaned_id: String = raw_id.trim().chars().filter(|c| !c.is_whitespace()).collect();
+    let cleaned_id: String = raw_id
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     if cleaned_id.is_empty() {
         return Err("Bağlantı ID / adresi boş olamaz.".to_string());
     }
@@ -29,11 +33,7 @@ pub fn build_remote_uri(tool: &str, raw_id: &str) -> Result<String, String> {
             }
         }
         "ssh" => format!("ssh://{cleaned_id}"),
-        other => {
-            return Err(format!(
-                "Desteklenmeyen uzak bağlantı aracı: {other}"
-            ))
-        }
+        other => return Err(format!("Desteklenmeyen uzak bağlantı aracı: {other}")),
     };
 
     Ok(scheme)

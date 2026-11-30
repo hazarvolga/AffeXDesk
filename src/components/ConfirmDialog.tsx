@@ -10,6 +10,8 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   tone?: "danger" | "warning" | "primary";
   busy?: boolean;
+  /** Keeps the confirm button inert, e.g. until the user has had time to read a second step. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -23,6 +25,7 @@ export function ConfirmDialog({
   cancelLabel = "Vazgeç",
   tone = "danger",
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -117,7 +120,7 @@ export function ConfirmDialog({
           <button
             type="button"
             className={`btn btn--${tone}`}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={onConfirm}
           >
             {busy ? "İşleniyor..." : confirmLabel}

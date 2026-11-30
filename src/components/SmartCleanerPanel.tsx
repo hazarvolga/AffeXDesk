@@ -1,3 +1,4 @@
+import { isMacOS } from "../lib/platform";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -343,6 +344,13 @@ export function SmartCleanerPanel({
 
   return (
     <div className="cleaner-stack">
+      {!isMacOS && (
+        <p className="muted" role="note" style={{ margin: 0, fontSize: 12.5 }}>
+          Akıllı Temizleyici macOS yollarına göre hazırlandı (Library, Homebrew,
+          Xcode). Windows ve Linux'ta yalnızca ortak kalemler (npm, pnpm, pip,
+          Docker) listelenir; diğerleri desteklenmez.
+        </p>
+      )}
       {/* Üst KPI Şeridi */}
       <section className="disk-summary-grid" aria-label="Temizleyici Özeti">
         <article className="metric-card">
@@ -450,7 +458,9 @@ export function SmartCleanerPanel({
                       <li key={item.id}>
                         <strong>{item.title}:</strong>{" "}
                         <span className="tabular text-emerald">
-                          {formatBytes(item.freed_bytes)}
+                          {lastRun.freed_unknown_ids.includes(item.id)
+                            ? "bilinmiyor"
+                            : formatBytes(item.freed_bytes)}
                         </span>{" "}
                         <span className="muted">— {item.message}</span>
                       </li>

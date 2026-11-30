@@ -45,6 +45,7 @@ vi.mock("./lib/api", () => ({
     getCachedDiskBreakdown: vi.fn(),
     scanDiskBreakdown: vi.fn(),
     movePathToTrash: vi.fn(),
+    preparePermanentDelete: vi.fn(),
     deletePathPermanently: vi.fn(),
     scanDiskAiModels: vi.fn(),
     getCachedCleanerScan: vi.fn(),
@@ -105,6 +106,7 @@ describe("App", () => {
           cwd: "/workspace/demo-web",
           cmd_preview: "node ./node_modules/.bin/vite",
           runtime_secs: 7200,
+          start_time: 1700000000,
           is_zombie_candidate: true,
         },
       ],
@@ -127,7 +129,7 @@ describe("App", () => {
       dirty_projects: 0,
       total_reclaimable_bytes: 0,
     });
-    mockedApi.killDevProcess.mockResolvedValue();
+    mockedApi.killDevProcess.mockResolvedValue("done");
     mockedApi.checkGitProviders.mockResolvedValue({
       gh_cli_available: true,
       gh_authenticated: true,
@@ -185,6 +187,7 @@ describe("App", () => {
     });
     mockedApi.runSystemCleaner.mockResolvedValue({
       total_freed_bytes: 0,
+      freed_unknown_ids: [],
       succeeded: 0,
       failed: 0,
       needs_docker_restart: false,
@@ -401,7 +404,69 @@ describe("App", () => {
       expect(mockedApi.killDevProcess).toHaveBeenCalledWith({
         pid: 4242,
         force: true,
+        startedAt: 1700000000,
       });
     });
+  });
+
+  it("keeps the sidebar footer free of nested interactive controls and Arcade off by default", async () => {
+    const { container } = render(<App />);
+    await screen.findByText("24.5%");
+
+    expect(container.querySelectorAll('[role="button"] button')).toHaveLength(0);
+    expect(
+      screen.queryByRole("button", { name: /Arcade/i }),
+    ).not.toBeInTheDocument();
+    // The equalizer starts disabled until the user turns it on in Settings.
+    expect(
+      screen.getByRole("button", { name: /Müzik Equalizer Modu/i }),
+    ).toHaveAttribute("title", expect.stringContaining("Kapalı"));
+  });
+
+  it("needs two confirmations and a single-use ticket before deleting permanently", async () => {
+    mockedApi.preparePermanentDelete.mockResolvedValue({
+      token: "ticket-1",
+      path: "/Users/tester/.cache/huggingface",
+      size_bytes: 123,
+    });
+    mockedApi.deletePathPermanently.mockResolvedValue(undefined as never);
+
+    render(<App />);
+    await screen.findByText("24.5%");
+    fireEvent.click(
+      screen.getByRole("button", { name: /Disk Doluluk — Detaylı Analiz/i })
+    );
+    await screen.findByRole("img", { name: /donut grafiği/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Library$/i }));
+    await waitFor(() => expect(mockedApi.scanDiskBreakdown).toHaveBeenCalled());
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Kalıcı Sil: huggingface/i })
+    );
+    expect(mockedApi.deletePathPermanently).not.toHaveBeenCalled();
+
+    // Step 1 only asks the backend for a ticket; nothing is deleted yet.
+    fireEvent.click(screen.getByRole("button", { name: /Devam Et \(1\/2\)/i }));
+    await waitFor(() =>
+      expect(mockedApi.preparePermanentDelete).toHaveBeenCalledWith(
+        "/Users/tester/.cache/huggingface"
+      )
+    );
+    expect(mockedApi.deletePathPermanently).not.toHaveBeenCalled();
+
+    // Step 2 is locked for a moment so a double click cannot confirm both steps.
+    const finalButton = await screen.findByRole("button", {
+      name: /Evet, Kalıcı Olarak Sil/i,
+    });
+    expect(finalButton).toBeDisabled();
+    await waitFor(() => expect(finalButton).toBeEnabled(), { timeout: 3000 });
+    fireEvent.click(finalButton);
+
+    await waitFor(() =>
+      expect(mockedApi.deletePathPermanently).toHaveBeenCalledWith(
+        "/Users/tester/.cache/huggingface",
+        "ticket-1"
+      )
+    );
   });
 });
